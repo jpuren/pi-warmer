@@ -81,6 +81,15 @@ A safety backup of the target is always taken first, so a restore can itself be 
 
 **Fixing drift safely:** if a bad change reached the master, restore the master's last good snapshot, then sync. The slaves follow it back. Restores and scheduled backups are listed on the **Activity** page next to syncs.
 
+## Pi-hole updates
+
+pi-warmer reads each Pi-hole's installed and latest versions from `/api/info/version` every 10 minutes. The "latest" figures come from Pi-hole's own update checker, which runs about once a day.
+
+- **⬆ update** appears on any instance that is behind: in the Instances list, the network side panel, and the cluster views. A dot on the Instances tab means at least one update is waiting. Docker installs are compared by image tag; non-master branches are not flagged.
+- **Mixed versions** appears on a cluster whose members run different Core, Web or FTL releases (or Docker images). Sync works best when every member runs the same release.
+
+pi-warmer does not run updates itself: Pi-hole's API has no update action. Run `pihole -up` on the host, or pull the new image for Docker installs.
+
 ## When the server is unreachable
 
 The page expects a live update every poll interval. If the event stream drops, a request fails, or nothing arrives for three poll intervals (at least 15 s), a red banner shows the time of the last good data. The figures and the topology are greyed out and the animation stops. The page keeps retrying, and it refreshes itself and confirms once the server is back.
@@ -116,6 +125,7 @@ src/cidr.js          IPv4/IPv6 CIDR parsing and matching
 src/sync.js          fingerprints, drift checks, sync engine, scheduler
 src/backups.js       backup catalogue: storage, metadata, retention, pinning
 src/backup-jobs.js   on-demand and scheduled backups, restore
+src/versions.js      Pi-hole version comparison: updates available, mixed versions
 src/routes.js        REST API + Server-Sent Events stream
 public/              single-page UI (vanilla JS, canvas topology, onboarding wizard)
 mock/mock-pihole.js  fake Pi-hole v6 fleet for development

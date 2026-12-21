@@ -70,7 +70,7 @@ function clusterQuick(clusterId, focusId) {
     const sub = m.role === 'master' ? 'source of truth'
       : d?.error ? esc(d.error)
       : d?.parts?.length ? `differs: ${esc(d.parts.map(partLabel).join(', '))}` : '';
-    return `<li class="two-col ${m.id === focusId ? 'focus' : ''}"><div><div class="name">${esc(m.name)}</div><div class="sub">${sub}</div></div>${badge}</li>`;
+    return `<li class="two-col ${m.id === focusId ? 'focus' : ''}"><div><div class="name">${esc(m.name)} ${updateBadge(m.version)}</div><div class="sub">${sub}</div></div>${badge}</li>`;
   }).join('');
   const canSync = master && slaves.length && !c.syncing;
   const summary = c.syncing ? 'A sync is running now.'
@@ -80,6 +80,7 @@ function clusterQuick(clusterId, focusId) {
     title: c.name,
     body: `<p class="muted">${summary}</p>
       <ul class="members">${rows}</ul>
+      ${c.versions?.mixed?.length ? `<div class="upd-note warn"><b>Mixed Pi-hole versions</b><div class="small">${mixedText(c.versions).map(esc).join('<br>')}</div></div>` : ''}
       <div class="small dim">Last checked ${ago(c.checkedAt)}${c.lastSyncAt ? ` · last sync ${ago(c.lastSyncAt)} (${esc(c.lastSyncStatus)})` : ''}</div>
       <div class="btn-row mt">
       <button type="button" class="btn primary" data-q="sync" ${canSync ? '' : 'disabled'}>Sync now</button>
@@ -371,6 +372,9 @@ setInterval(() => {
 window.addEventListener('pw:network-error', () => connLost('The pi-warmer server is not responding.'));
 
 function onSnapshot() {
+  const ups = S.snapshot?.totals?.updates || 0;
+  const nav = $('.nav a[data-view=instances]');
+  if (nav) { nav.classList.toggle('has-dot', ups > 0); nav.title = ups ? `${ups} Pi-hole update${ups === 1 ? '' : 's'} available` : ''; }
   if (S.view === 'network') updateNetwork();
   else if (S.view === 'clusters') refreshClusterCards();
   else if (S.view === 'instances') updateInstanceStatus();
@@ -501,9 +505,11 @@ function renderSide() {
     <div class="btn-row">
       ${d.online ? '<span class="badge ok">online</span>' : `<span class="badge err">${d.enabled ? 'offline' : 'disabled'}</span>`}
       ${d.role === 'master' ? masterBadge() : d.role ? '<span class="badge info">slave</span>' : ''}
+      ${updateBadge(d.version)}
       ${d.blocking && d.blocking !== 'enabled' ? `<span class="badge warn">blocking ${esc(d.blocking)}</span>` : ''}
     </div>
     ${d.error && d.enabled ? `<p class="err-text">${esc(d.error)}</p>` : ''}
+    ${d.version?.updateAvailable ? `<div class="upd-note"><b>⬆ Update available</b><div>${d.version.updates.map(esc).join('<br>')}</div><div class="dim small">${esc(UPDATE_HOW)}</div></div>` : ''}
     <dl class="kv">
       <dt>Cluster</dt><dd>${cl ? esc(cl.name) : '—'}</dd>
       ${drift ? `<dt>Sync state</dt><dd>${drift.error ? 'unreachable' : drift.parts.length ? `drift: ${drift.parts.map(partLabel).join(', ')}` : 'in sync'}</dd>` : ''}
@@ -515,8 +521,8 @@ function renderSide() {
       <dt>Active clients</dt><dd>${d.activeClients}</dd>
       <dt>Gravity domains</dt><dd>${num(d.gravityDomains)}</dd>
       <dt>Gravity updated</dt><dd>${ago(d.gravityUpdated)}</dd>
-      <dt>Version</dt><dd>${esc(d.version?.core || '—')}</dd>
-      <dt>FTL</dt><dd>${esc(d.version?.ftl || '—')}</dd>
+      ${d.version?.docker ? `<dt>Docker image</dt><dd>${esc(d.version.docker.local)}${d.version.docker.update ? ` <span class="upd-text">→ ${esc(d.version.docker.remote)}</span>` : ''}</dd>` : ''}
+      ${['core', 'web', 'ftl'].map((k) => { const c = d.version?.[k]; return `<dt>${c?.label || k.toUpperCase()}</dt><dd>${esc(c?.local || '—')}${c?.update && !d.version.docker ? ` <span class="upd-text">→ ${esc(c.remote)}</span>` : ''}</dd>`; }).join('')}
       <dt>API latency</dt><dd>${d.latencyMs ?? '—'} ms</dd>
       <dt>Last seen</dt><dd>${ago(d.lastSeen)}</dd>
     </dl>
@@ -560,6 +566,15 @@ async function renderClusters(root) {
 }
 
 const liveCluster = (id) => S.snapshot?.clusters.find((c) => c.id === id);
+
+// ---- Pi-hole versions (read-only: updates are run on the host, not through the API)
+const UPDATE_HOW = 'Update on the Pi-hole host with "pihole -up", or pull the new image for Docker installs.';
+const versionText = (v) => (!v ? '—' : v.docker ? `docker ${v.docker.local}` : [v.core?.local, v.ftl?.local && `FTL ${v.ftl.local}`].filter(Boolean).join(' · ') || '—');
+const updateBadge = (v) => (v?.updateAvailable
+  ? `<span class="badge upd plain" title="${esc(`${v.updates.join('\n')}\n\n${UPDATE_HOW}`)}">⬆ update</span>` : '');
+function mixedText(cv) {
+  return (cv?.mixed || []).map((m) => `${m.component}: ${Object.entries(m.versions).map(([ver, names]) => `${ver} (${names.join(', ')})`).join(' vs ')}`);
+}
 const liveSite = (site) => S.snapshot?.sites.find((x) => x.key === `s${site.id}`);
 const sourcesFor = (site) => (S.snapshot?.sources || []).filter((src) => src.siteKey === `s${site.id}`);
 
@@ -632,7 +647,7 @@ function clusterBox(c, disc) {
     else badge = '<span class="badge ok">in sync</span>';
     const sub = m.role !== 'master' && dr?.parts?.length ? `differs: ${dr.parts.map(partLabel).join(', ')}` : dr?.error ? esc(dr.error) : esc(inst?.url || '');
     return `<li data-member="${m.id}">
-      <div><div class="name">${esc(m.name)} ${inst && !inst.online ? '<span class="badge err plain">offline</span>' : ''}</div><div class="sub">${sub}</div></div>
+      <div><div class="name">${esc(m.name)} ${inst && !inst.online ? '<span class="badge err plain">offline</span>' : ''} ${updateBadge(inst?.version)}</div><div class="sub">${sub}</div></div>
       <span class="phase">${esc(S.progress[m.id] || '')}</span>
       ${badge}</li>`;
   }).join('') || '<li><span class="muted">No members</span></li>';
@@ -654,6 +669,8 @@ function clusterBox(c, disc) {
         <div class="cluster-meta">${c.sync_mode === 'auto' ? `Auto-heal every ${c.sync_interval} min` : `Manual · drift check every ${c.sync_interval} min`}
           · ${c.members.length} resolver${c.members.length === 1 ? '' : 's'} · ${sites.length} site${sites.length === 1 ? '' : 's'}</div></div>
       <span class="spacer"></span>
+      ${live.versions?.mixed?.length ? '<span class="badge warn plain" title="Members run different Pi-hole versions">mixed versions</span>' : ''}
+      ${live.versions?.updates?.length ? `<span class="badge upd plain" title="${esc(UPDATE_HOW)}">⬆ ${live.versions.updates.length} update${live.versions.updates.length === 1 ? '' : 's'}</span>` : ''}
       <span class="stat-mini"><b class="mono">${fmtRate(qpm)}</b> q/m</span>
       ${status}
     </header>
@@ -662,6 +679,8 @@ function clusterBox(c, disc) {
         <h3>Resolvers</h3>
         ${live.error ? `<p class="err-text">${esc(live.error)}</p>` : ''}
         <ul class="members">${members}</ul>
+        ${live.versions?.mixed?.length ? `<div class="upd-note warn"><b>Mixed Pi-hole versions</b><div class="small">${mixedText(live.versions).map(esc).join('<br>')}</div>
+          <div class="dim small">Sync works best when every member runs the same release. Update the older ones to match.</div></div>` : ''}
         <div class="small muted">Sync scope: ${esc(scopeTxt)}</div>
         <div class="small dim">Last sync: ${c.last_sync_at ? `${ago(c.last_sync_at)} (${esc(c.last_sync_status)})` : 'never'} · checked ${ago(live.checkedAt)}</div>
         <div class="small dim">Backups: ${c.backup_schedule === 'off' ? 'not scheduled' : `${SCHEDULE_LABEL[c.backup_schedule].toLowerCase()} at ${hourLabel(c.backup_hour)} · next ${until(c.next_backup_at)}`}${c.last_backup_at ? ` · last ${ago(c.last_backup_at)}` : ''} · <a href="#/backups">history</a></div>
@@ -973,7 +992,7 @@ function updateInstanceStatus() {
       : `<span class="badge err">offline</span><div class="err-text">${esc(d.error || '')}</div>`;
     $('.rate', tr).textContent = d.online ? `${fmtRate(d.qpm)} q/m` : '—';
     $('.blk', tr).textContent = d.online ? pct(d.blockedPct) : '—';
-    $('.ver', tr).textContent = d.version?.core || '—';
+    $('.ver', tr).innerHTML = `${esc(versionText(d.version))} ${updateBadge(d.version)}`;
   }
 }
 

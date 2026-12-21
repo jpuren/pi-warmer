@@ -518,7 +518,10 @@ export class Topology {
     ctx.fillStyle = 'rgba(160,184,204,0.8)';
     const minY = 96; // stay clear of the HUD
     const draw = (txt, x, y) => { if (y != null) ctx.fillText(txt, x, Math.max(minY, y)); };
-    draw('SOURCES · SUBNETS', cx * 0.62, this.headY.c);
+    // right-aligned with the site headings' rate column (drawSiteHeads: cx + 12)
+    ctx.textAlign = 'right';
+    draw('SOURCES · SUBNETS', cx + 12 + 4, this.headY.c); // +4: trailing letter-spacing
+    ctx.textAlign = 'center';
     draw('RESOLVER CLUSTERS', px, this.headY.p);
     draw('UPSTREAM · OUTCOME', ux, this.headY.u);
     spacing(ctx, 0);

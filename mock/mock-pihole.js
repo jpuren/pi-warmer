@@ -62,6 +62,15 @@ function baseGravity(i) {
   };
 }
 
+// Latest release is core/web v6.1.0, FTL v6.2. Nodes 0-2 are one FTL release
+// behind (update available, same versions); nodes 3/4 differ (mixed versions).
+function mockVersion(i) {
+  const ftl = i === 3 ? 'v6.2' : 'v6.1';
+  const core = i === 4 ? 'v6.0.6' : 'v6.1.0';
+  const c = (local, remote) => ({ local: { version: local, branch: 'master', hash: 'abc1234' }, remote: { version: remote, hash: 'def5678' } });
+  return { core: c(core, 'v6.1.0'), web: c('v6.1.0', 'v6.1.0'), ftl: c(ftl, 'v6.2'), docker: { local: null, remote: null } };
+}
+
 function makeNode(i) {
   const weights = CLIENTS.map(() => Math.pow(Math.random(), 2.2));
   // Each node sees a subset of clients
@@ -175,7 +184,7 @@ function makeServer(n, port) {
     const g = n.gravity;
     switch (`${req.method} ${p}`) {
       case 'GET /api/info/version':
-        return send(res, 200, { version: { core: { local: { version: 'v6.1.0', branch: 'master' } }, web: { local: { version: 'v6.1.0' } }, ftl: { local: { version: 'v6.1' } }, docker: { local: null } } });
+        return send(res, 200, { version: mockVersion(nodes.indexOf(n)) });
       case 'GET /api/stats/summary':
         return send(res, 200, {
           queries: {

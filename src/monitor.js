@@ -6,6 +6,7 @@ import { clientFor } from './pihole.js';
 import { Clusters, Instances, Sites } from './store.js';
 import { parseIp, parseCidr, contains, autoSubnet } from './cidr.js';
 import { publicStatus } from './sync.js';
+import { analyseVersion, clusterVersions } from './versions.js';
 
 const state = new Map(); // instanceId -> live state
 let lastSnapshot = null;
@@ -16,11 +17,6 @@ const CLIENT_FETCH = 250; // top clients requested per Pi-hole (attributed to su
 const MAX_SOURCE_NODES = 18; // subnet nodes drawn; the rest are merged per site
 const MAX_UPSTREAM_NODES = 10;
 
-function extractVersion(v) {
-  const ver = v?.version || {};
-  const pick = (x) => x?.local?.version || null;
-  return { core: pick(ver.core), web: pick(ver.web), ftl: pick(ver.ftl), docker: ver.docker?.local || null };
-}
 
 const ema = (prev, next, k = 0.35) => (prev == null || !Number.isFinite(prev) ? next : prev + (next - prev) * k);
 
@@ -37,7 +33,7 @@ async function pollOne(inst) {
     ]);
     if (!s.version || Date.now() - (s.versionAt || 0) > 10 * 60 * 1000) {
       try {
-        s.version = extractVersion(await c.get('/api/info/version'));
+        s.version = analyseVersion(await c.get('/api/info/version'));
         s.versionAt = Date.now();
       } catch { /* optional */ }
     }
@@ -240,10 +236,12 @@ function buildSnapshot() {
       blockedPct: totalQueries ? (totalBlocked / totalQueries) * 100 : 0,
       online: online.length,
       instances: instances.filter((i) => i.enabled).length,
+      updates: instances.filter((i) => i.version?.updateAvailable).length,
     },
     clusters: clusters.map((c) => ({
       id: c.id, name: c.name, color: c.color, syncMode: c.sync_mode, syncInterval: c.sync_interval,
       lastSyncAt: c.last_sync_at, lastSyncStatus: c.last_sync_status, ...publicStatus(c.id),
+      versions: clusterVersions(instances.filter((i) => i.clusterId === c.id)),
     })),
     instances,
     sites,
