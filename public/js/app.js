@@ -1091,6 +1091,7 @@ function drawInstances() {
       <td class="right mono blk nw"></td>
       <td class="mono small ver"></td>
       <td class="right"><div class="btn-row end nowrap">
+        <a class="btn sm ghost" href="${esc(i.url)}/admin/" target="_blank" rel="noopener noreferrer" title="Open the ${esc(i.name)} admin page in a new tab">Open ↗</a>
         <button class="btn sm ghost" data-act="backup">Back up</button>
         <a class="btn sm ghost" href="#/backups/${i.id}">Backups</a>
         <button class="btn sm ghost" data-act="edit">Edit</button>
