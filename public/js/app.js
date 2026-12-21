@@ -711,10 +711,17 @@ function clusterBox(c, disc) {
   ].join(' · ') || 'nothing selected';
   const hasMaster = c.members.some((m) => m.role === 'master');
   const hasSlaves = c.members.some((m) => m.role !== 'master');
+  const canSync = hasMaster && (hasSlaves || !!c.pair_source_id);
+  const pairSrc = c.pair_source_id ? clusterCache.find((x) => x.id === c.pair_source_id) : null;
+  const pairScopeTxt = c.pair_source_id ? [
+    ...Object.entries(c.pair_scope.gravity).filter(([, v]) => v).map(([k]) => PART_LABELS[k]),
+    ...c.pair_scope.config.map((k) => S.meta?.configKeys[k] || k),
+  ].join(' · ') : '';
+  const pairState = live.pair ? (live.pair.error ? `<span class="badge err plain">${esc(live.pair.error)}</span>` : live.pair.parts?.length ? `<span class="badge warn plain">differs: ${live.pair.parts.map(partLabel).map(esc).join(', ')}</span>` : '<span class="badge ok plain">in step</span>') : '';
   const sites = siteCache.filter((s) => s.cluster_id === c.id);
   const qpm = (S.snapshot?.instances || []).filter((i) => i.clusterId === c.id).reduce((a, i) => a + i.qpm, 0);
   const status = syncing ? '<span class="badge busy">syncing</span>' : live.error ? '<span class="badge err">error</span>'
-    : Object.values(drift).some((d) => d.error || d.parts?.length) ? '<span class="badge warn">attention</span>'
+    : Object.values(drift).some((d) => d.error || d.parts?.length) || live.pair?.error || live.pair?.parts?.length ? '<span class="badge warn">attention</span>'
     : live.checkedAt ? '<span class="badge ok">healthy</span>' : '<span class="badge muted">pending</span>';
   return `<section class="panel cluster-box ${open ? 'open' : ''}" data-cluster="${c.id}" data-color="${esc(c.color)}">
     <header class="cbox-head" data-act="toggle">
@@ -736,12 +743,13 @@ function clusterBox(c, disc) {
         <ul class="members">${members}</ul>
         ${live.versions?.mixed?.length ? `<div class="upd-note warn"><b>Mixed Pi-hole versions</b><div class="small">${mixedText(live.versions).map(esc).join('<br>')}</div>
           <div class="dim small">Sync works best when every member runs the same release. Update the older ones to match.</div></div>` : ''}
+        ${pairSrc ? `<div class="small muted">⇠ Master paired from <b>${esc(pairSrc.name)}</b> (one-way): ${esc(pairScopeTxt || 'nothing selected')} ${pairState}</div>` : ''}
         <div class="small muted">Sync scope: ${esc(scopeTxt)}</div>
         <div class="small dim">Last sync: ${c.last_sync_at ? `${ago(c.last_sync_at)} (${esc(c.last_sync_status)})` : 'never'} · checked ${ago(live.checkedAt)}</div>
         <div class="small dim">Backups: ${c.backup_schedule === 'off' ? 'not scheduled' : `${SCHEDULE_LABEL[c.backup_schedule].toLowerCase()} at ${hourLabel(c.backup_hour)} · next ${until(c.next_backup_at)}`}${c.last_backup_at ? ` · last ${ago(c.last_backup_at)}` : ''} · <a href="#/backups">history</a></div>
         <div class="btn-row mt">
-          <button class="btn sm primary" data-act="sync" ${syncing || !hasMaster || !hasSlaves ? 'disabled' : ''}>Sync now</button>
-          <button class="btn sm" data-act="force" ${syncing || !hasMaster || !hasSlaves ? 'disabled' : ''} title="Push everything in scope, even if no drift is detected">Force push</button>
+          <button class="btn sm primary" data-act="sync" ${syncing || !canSync ? 'disabled' : ''}>Sync now</button>
+          <button class="btn sm" data-act="force" ${syncing || !canSync ? 'disabled' : ''} title="Push everything in scope, even if no drift is detected">Force push</button>
           <button class="btn sm" data-act="check" ${syncing ? 'disabled' : ''}>Check drift</button>
           <button class="btn sm" data-act="backup-master" ${hasMaster ? '' : 'disabled'}>Back up master</button>
           <button class="btn sm ghost" data-act="edit">Settings</button>
@@ -904,6 +912,7 @@ async function onClusterAction(e) {
 function editCluster(c) {
   const meta = S.meta;
   const scope = c?.scope || meta.defaultScope;
+  const pscope = c?.pair_source_id ? c.pair_scope : meta.defaultPairScope;
   const available = instanceCache.filter((i) => !i.cluster_id || i.cluster_id === c?.id);
   const masterId = c?.members.find((m) => m.role === 'master')?.id;
   const slaveIds = new Set(c?.members.filter((m) => m.role !== 'master').map((m) => m.id) || []);
@@ -944,6 +953,22 @@ function editCluster(c) {
           <span>${esc(label)}<small class="mono">${esc(k)}</small></span></label>`).join('')}
       <div class="hint">Only these keys are copied. Host-specific settings (interfaces, web password, DHCP) are never touched.</div>
     </fieldset>
+    <fieldset><legend>Pair with another cluster (one-way)</legend>
+      <label class="field"><span>Copy this cluster's master from</span>
+        <select name="pair_source_id"><option value="">— not paired —</option>
+          ${clusterCache.filter((x) => x.id !== c?.id).map((x) => `<option value="${x.id}" ${c?.pair_source_id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        </select></label>
+      <div id="pair-scope" ${c?.pair_source_id ? '' : 'hidden'}>
+        <div class="lbl">What the pairing copies</div>
+        ${Object.entries(meta.gravityParts).map(([k, label]) => `
+          <label class="check"><input type="checkbox" name="pg_${k}" ${pscope.gravity[k] ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
+        ${Object.entries(meta.configKeys).map(([k, label]) => `
+          <label class="check"><input type="checkbox" name="pcfg" value="${esc(k)}" ${pscope.config.includes(k) ? 'checked' : ''}>
+            <span>${esc(label)}<small class="mono">${esc(k)}</small></span></label>`).join('')}
+        <label class="check"><input type="checkbox" name="prunGravity" ${pscope.runGravity ? 'checked' : ''}> Rebuild gravity on this master when adlists change</label>
+      </div>
+      <div class="hint">One-way: this cluster's master is brought in line with the other cluster's master (a safety backup is taken first), then its slaves follow it using the sync scope above. Items the pairing doesn't copy stay local to this cluster. Anything it does copy is overwritten here, so edit those on the source cluster.</div>
+    </fieldset>
     <fieldset><legend>Scheduled backups of the master</legend>
       <div class="three">
         <label class="field"><span>Schedule</span><select name="backup_schedule">${Object.entries(SCHEDULE_LABEL).map(([k, v]) => `<option value="${k}" ${(c?.backup_schedule || 'off') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -972,6 +997,7 @@ function editCluster(c) {
       };
       form.master_id.addEventListener('change', sync);
       sync();
+      form.pair_source_id.addEventListener('change', () => { $('#pair-scope', form).hidden = !form.pair_source_id.value; });
     },
     onSubmit: async (form) => {
       const fd = new FormData(form);
@@ -985,6 +1011,12 @@ function editCluster(c) {
         backup_schedule: fd.get('backup_schedule'),
         backup_hour: Number(fd.get('backup_hour')),
         backup_keep: Number(fd.get('backup_keep')),
+        pair_source_id: fd.get('pair_source_id') ? Number(fd.get('pair_source_id')) : null,
+        pair_scope: {
+          gravity: Object.fromEntries(Object.keys(meta.gravityParts).map((k) => [k, fd.has(`pg_${k}`)])),
+          config: fd.getAll('pcfg'),
+          runGravity: fd.has('prunGravity'),
+        },
         scope: {
           gravity: Object.fromEntries(Object.keys(meta.gravityParts).map((k) => [k, fd.has(`g_${k}`)])),
           config: fd.getAll('cfg'),
@@ -1518,7 +1550,12 @@ function activityDetail(l, statusBadge) {
     return `<div>${esc(SCHEDULE_LABEL[b.schedule] || '')} backup of ${b.instance ? `<b>${esc(b.instance)}</b>` : 'master'}</div>
       ${b.error ? `<div class="err-text">${esc(b.error)}</div>` : ''}`;
   }
-  return `${d.error ? `<div class="err-text">${esc(d.error)}</div>` : ''}
+  const pairLine = d.pair ? `<div>Paired from <b>${esc(d.pair.source)}</b> → <b>${esc(d.pair.name)}</b>
+      <span class="badge plain ${statusBadge(d.pair.status === 'synced' ? 'ok' : d.pair.status === 'warning' ? 'partial' : d.pair.status)}">${esc(d.pair.status)}</span>
+      ${d.pair.diff?.length ? `<span class="dim">diff: ${esc(d.pair.diff.map(partLabel).join(', '))}</span>` : ''}
+      ${d.pair.actions?.length ? `<div class="dim small">${d.pair.actions.map(esc).join(' → ')}</div>` : ''}
+      ${d.pair.error ? `<div class="err-text">${esc(d.pair.error)}</div>` : ''}</div>` : '';
+  return `${pairLine}${d.error ? `<div class="err-text">${esc(d.error)}</div>` : ''}
               <details><summary>${(l.detail.slaves || []).length} slave(s)${l.detail.master ? ` · master ${esc(l.detail.master.name)}` : ''}</summary>
                 <div class="log-detail">${(l.detail.slaves || []).map((s) => `
                   <div><b>${esc(s.name)}</b> - <span class="badge plain ${statusBadge(s.status === 'synced' ? 'ok' : s.status === 'warning' ? 'partial' : s.status)}">${esc(s.status)}</span>

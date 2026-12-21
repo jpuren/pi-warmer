@@ -17,7 +17,7 @@ const running = new Set();
 const status = new Map(); // clusterId -> { syncing, lastCheck, drift, progress, error }
 
 export function clusterStatus(id) {
-  if (!status.has(id)) status.set(id, { syncing: false, lastCheck: null, checkedAt: null, drift: {}, progress: {}, error: null });
+  if (!status.has(id)) status.set(id, { syncing: false, lastCheck: null, checkedAt: null, drift: {}, pair: null, progress: {}, error: null });
   return status.get(id);
 }
 
@@ -28,7 +28,7 @@ export function publicStatus(id) {
   // When the scheduler will next check (or auto-heal) this cluster.
   const c = Clusters.get(id);
   const nextCheckAt = c ? (s.lastCheck ? s.lastCheck + c.sync_interval * 60000 : schedulerStart) : null;
-  return { syncing: s.syncing, checkedAt: s.checkedAt, nextCheckAt, drift: s.drift, progress: s.progress, error: s.error };
+  return { syncing: s.syncing, checkedAt: s.checkedAt, nextCheckAt, drift: s.drift, pair: s.pair, progress: s.progress, error: s.error };
 }
 
 export function isRunning(clusterId) {
@@ -154,7 +154,18 @@ function loadCluster(clusterId) {
   return { cluster, master, slaves };
 }
 
-// Compare every slave against the master without changing anything.
+// One-way pairing: this cluster's master is kept in line with another cluster's
+// master, using its own scope. Slaves then follow their (updated) master as usual.
+function loadPair(cluster) {
+  if (!cluster.pair_source_id) return null;
+  const source = Clusters.get(cluster.pair_source_id);
+  if (!source) return null;
+  const master = Instances.byCluster(source.id).find((i) => i.role === 'master' && i.enabled) || null;
+  return { source, master, scope: cluster.pair_scope };
+}
+
+// Compare every slave against the master (and a paired master against its source
+// cluster's master) without changing anything.
 export async function checkDrift(clusterId) {
   const st = clusterStatus(clusterId);
   const { cluster, master, slaves } = loadCluster(clusterId);
@@ -162,11 +173,25 @@ export async function checkDrift(clusterId) {
   if (!master) {
     st.error = 'No master assigned';
     st.drift = {};
+    st.pair = null;
     st.checkedAt = Date.now();
     emitStatus(clusterId);
     return publicStatus(clusterId);
   }
   try {
+    const pair = loadPair(cluster);
+    if (!pair) {
+      st.pair = null;
+    } else if (!pair.master) {
+      st.pair = { source: pair.source.name, parts: [], error: `${pair.source.name} has no enabled master` };
+    } else {
+      try {
+        const [sfp, bfp] = await Promise.all([fingerprint(clientFor(pair.master), pair.scope), fingerprint(clientFor(master), pair.scope)]);
+        st.pair = { source: pair.source.name, parts: diffParts(sfp, bfp) };
+      } catch (e) {
+        st.pair = { source: pair.source.name, parts: [], error: e.message };
+      }
+    }
     const mfp = await fingerprint(clientFor(master), cluster.scope);
     const drift = {};
     await Promise.all(slaves.map(async (s) => {
@@ -186,6 +211,74 @@ export async function checkDrift(clusterId) {
   return publicStatus(clusterId);
 }
 
+// The side of a sync that is copied from: an instance, its fingerprint for a
+// scope, and (once needed) its Teleporter export.
+async function openSource(inst, scope, clusterId) {
+  progress(clusterId, inst.id, 'reading');
+  const client = clientFor(inst);
+  return { inst, client, scope, fp: await fingerprint(client, scope), zip: null, backupId: null };
+}
+// Bring one target in line with a source for a scope: back up, import, apply
+// config, verify. Never throws; problems are reported in the returned `r`.
+async function replicate(src, target, scope, { clusterId, force }) {
+  const r = { id: target.id, name: target.name, status: 'in-sync', actions: [] };
+  let changed = false;
+  let remaining = [];
+  try {
+    const tc = clientFor(target);
+    progress(clusterId, target.id, 'checking');
+    const before = await fingerprint(tc, scope);
+    const diff = force ? scopeParts(scope) : diffParts(src.fp, before);
+    r.diff = diff;
+    if (!diff.length) return { r, changed, remaining };
+    changed = true;
+    const gravityDiff = diff.filter((p) => !p.startsWith('config:'));
+    const configDiff = diff.filter((p) => p.startsWith('config:')).map((p) => p.slice(7));
+    if (gravityDiff.length) {
+      if (!src.zip) {
+        progress(clusterId, src.inst.id, 'exporting');
+        src.zip = await src.client.exportTeleporter();
+        src.backupId = saveBackup(src.inst, src.zip, 'master-export', { summary: await gravitySummary(src.client).catch(() => null) }).id;
+      }
+      progress(clusterId, target.id, 'backup');
+      r.backup = saveBackup(target, await tc.exportTeleporter(), 'pre-sync', { summary: await gravitySummary(tc).catch(() => null) }).id;
+      progress(clusterId, target.id, 'importing');
+      const res = await tc.importTeleporter(src.zip, importSelection(scope));
+      r.actions.push(`Teleporter import (${(res?.files || []).length || 'gravity'} items)`);
+      progress(clusterId, target.id, 'restarting');
+      await tc.waitUntilUp();
+      if (scope.runGravity && scope.gravity.adlist && (force || gravityDiff.includes('adlist'))) {
+        progress(clusterId, target.id, 'gravity');
+        await tc.runGravity();
+        r.actions.push('Gravity rebuilt');
+      }
+    }
+    if (configDiff.length) {
+      progress(clusterId, target.id, 'config');
+      const patch = {};
+      for (const key of configDiff) setPath(patch, key, src.fp.configValues[key] ?? null);
+      await tc.request('PATCH', '/api/config', { json: { config: patch }, timeout: 60000 });
+      r.actions.push(`Config: ${configDiff.join(', ')}`);
+      // Some config changes restart FTL's resolver; give it a moment.
+      await tc.waitUntilUp(60000).catch(() => {});
+    }
+    progress(clusterId, target.id, 'verifying');
+    remaining = diffParts(src.fp, await fingerprint(tc, scope));
+    if (remaining.length) {
+      r.status = 'warning';
+      r.error = `Still differs after sync: ${remaining.join(', ')}`;
+    } else {
+      r.status = 'synced';
+    }
+  } catch (e) {
+    r.status = 'error';
+    r.error = e.message;
+    r.failed = true;
+  } finally {
+    progress(clusterId, target.id, null);
+  }
+  return { r, changed, remaining };
+}
 export async function syncCluster(clusterId, { trigger = 'manual', force = false } = {}) {
   if (running.has(clusterId)) throw new HttpError(409, 'A sync is already running for this cluster');
   running.add(clusterId);
@@ -204,85 +297,49 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
     cluster = loaded.cluster;
     const { master, slaves } = loaded;
     if (!master) throw new Error('Cluster has no master');
-    if (!slaves.length) throw new Error('Cluster has no enabled slaves');
-    const scope = cluster.scope;
-    if (!scopeParts(scope).length) throw new Error('Sync scope is empty - choose what to sync in the cluster settings');
+    const pair = loadPair(cluster);
+    if (!slaves.length && !pair) throw new Error('Cluster has no enabled slaves');
     detail.master = { id: master.id, name: master.name };
 
-    const mc = clientFor(master);
-    progress(clusterId, master.id, 'reading');
-    const mfp = await fingerprint(mc, scope);
-    let masterZip = null;
-
-    for (const slave of slaves) {
-      const r = { id: slave.id, name: slave.name, status: 'in-sync', actions: [] };
-      detail.slaves.push(r);
+    // 1. Pairing: pull this cluster's master in line with the source cluster's master.
+    if (pair) {
+      const p = (detail.pair = { source: pair.source.name, sourceMaster: pair.master?.name || null, name: master.name, status: 'in-sync', actions: [] });
       try {
-        const sc = clientFor(slave);
-        progress(clusterId, slave.id, 'checking');
-        const before = await fingerprint(sc, scope);
-        const diff = force ? scopeParts(scope) : diffParts(mfp, before);
-        r.diff = diff;
-        if (!diff.length) {
-          st.drift[slave.id] = { parts: [] };
-          continue;
-        }
-        changed = true;
-        const gravityDiff = diff.filter((p) => !p.startsWith('config:'));
-        const configDiff = diff.filter((p) => p.startsWith('config:')).map((p) => p.slice(7));
-
-        if (gravityDiff.length) {
-          if (!masterZip) {
-            progress(clusterId, master.id, 'exporting');
-            masterZip = await mc.exportTeleporter();
-            detail.masterBackup = saveBackup(master, masterZip, 'master-export', { summary: await gravitySummary(mc).catch(() => null) }).id;
-          }
-          progress(clusterId, slave.id, 'backup');
-          r.backup = saveBackup(slave, await sc.exportTeleporter(), 'pre-sync', { summary: await gravitySummary(sc).catch(() => null) }).id;
-          progress(clusterId, slave.id, 'importing');
-          const res = await sc.importTeleporter(masterZip, importSelection(scope));
-          r.actions.push(`Teleporter import (${(res?.files || []).length || 'gravity'} items)`);
-          progress(clusterId, slave.id, 'restarting');
-          await sc.waitUntilUp();
-          if (scope.runGravity && scope.gravity.adlist && (force || gravityDiff.includes('adlist'))) {
-            progress(clusterId, slave.id, 'gravity');
-            await sc.runGravity();
-            r.actions.push('Gravity rebuilt');
-          }
-        }
-
-        if (configDiff.length) {
-          progress(clusterId, slave.id, 'config');
-          const patch = {};
-          for (const key of configDiff) setPath(patch, key, mfp.configValues[key] ?? null);
-          await sc.request('PATCH', '/api/config', { json: { config: patch }, timeout: 60000 });
-          r.actions.push(`Config: ${configDiff.join(', ')}`);
-          // Some config changes restart FTL's resolver; give it a moment.
-          await sc.waitUntilUp(60000).catch(() => {});
-        }
-
-        progress(clusterId, slave.id, 'verifying');
-        const after = diffParts(mfp, await fingerprint(sc, scope));
-        st.drift[slave.id] = { parts: after };
-        if (after.length) {
-          r.status = 'warning';
-          r.error = `Still differs after sync: ${after.join(', ')}`;
-        } else {
-          r.status = 'synced';
-        }
+        if (!pair.master) throw new Error(`${pair.source.name} has no enabled master`);
+        if (!scopeParts(pair.scope).length) throw new Error('Pairing scope is empty - choose what to copy in the cluster settings');
+        const src = await openSource(pair.master, pair.scope, clusterId);
+        const res = await replicate(src, master, pair.scope, { clusterId, force });
+        Object.assign(p, res.r);
+        if (res.changed) changed = true;
+        if (src.backupId) p.sourceBackup = src.backupId;
+        st.pair = { source: pair.source.name, parts: res.remaining, error: res.r.error || null };
       } catch (e) {
-        r.status = 'error';
-        r.error = e.message;
-        st.drift[slave.id] = { parts: [], error: e.message };
+        p.status = 'error';
+        p.error = e.message;
+        st.pair = { source: pair.source.name, parts: [], error: e.message };
       } finally {
-        progress(clusterId, slave.id, null);
+        if (pair.master) progress(clusterId, pair.master.id, null);
       }
     }
-    progress(clusterId, master.id, null);
 
-    const statuses = detail.slaves.map((s) => s.status);
-    if (statuses.every((s) => s === 'error')) overall = 'error';
-    else if (statuses.some((s) => s === 'error' || s === 'warning')) overall = 'partial';
+    // 2. Slaves follow their master (which has just been brought up to date).
+    if (slaves.length) {
+      const scope = cluster.scope;
+      if (!scopeParts(scope).length) throw new Error('Sync scope is empty - choose what to sync in the cluster settings');
+      const src = await openSource(master, scope, clusterId);
+      for (const slave of slaves) {
+        const res = await replicate(src, slave, scope, { clusterId, force });
+        detail.slaves.push(res.r);
+        if (res.changed) changed = true;
+        st.drift[slave.id] = res.r.failed ? { parts: [], error: res.r.error } : { parts: res.remaining };
+      }
+      if (src.backupId) detail.masterBackup = src.backupId;
+      progress(clusterId, master.id, null);
+    }
+
+    const statuses = [...detail.slaves.map((x) => x.status), ...(detail.pair ? [detail.pair.status] : [])];
+    if (statuses.every((x) => x === 'error')) overall = 'error';
+    else if (statuses.some((x) => x === 'error' || x === 'warning')) overall = 'partial';
     else if (!changed) overall = 'in-sync';
     st.error = null;
   } catch (e) {

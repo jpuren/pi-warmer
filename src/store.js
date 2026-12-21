@@ -28,6 +28,13 @@ export const DEFAULT_SCOPE = {
   runGravity: true,
 };
 
+// What a paired cluster copies from its source by default: lists and clients, but not
+// local DNS records (each site usually has its own names).
+export const DEFAULT_PAIR_SCOPE = {
+  gravity: { adlist: true, domainlist: true, client: true },
+  config: [],
+  runGravity: true,
+};
 export function normalizeScope(s) {
   const src = s && typeof s === 'object' ? s : DEFAULT_SCOPE;
   const g = src.gravity && typeof src.gravity === 'object' ? src.gravity : {};
@@ -54,6 +61,7 @@ function dnsPort(v) {
   if (!Number.isInteger(n) || n < 1 || n > 65535) throw new HttpError(400, 'DNS probe port must be 1-65535');
   return n;
 }
+
 function validateInstance(d, cur = {}) {
   const name = String(d.name ?? cur.name ?? '').trim();
   if (!name || name.length > 64) throw new HttpError(400, 'Name is required (max 64 characters)');
@@ -120,10 +128,24 @@ export function publicInstance(row) {
 }
 
 function hydrateCluster(r) {
-  return r && { ...r, scope: normalizeScope(safeJson(r.scope)) };
+  if (!r) return r;
+  const ps = safeJson(r.pair_scope);
+  return { ...r, scope: normalizeScope(safeJson(r.scope)), pair_scope: normalizeScope(ps && Object.keys(ps).length ? ps : DEFAULT_PAIR_SCOPE) };
 }
 
-function validateCluster(d, cur = {}) {
+const scopeEmpty = (sc) => !Object.values(sc.gravity).some(Boolean) && !sc.config.length;
+
+// Follow pair_source_id upwards: a cluster may not (indirectly) be its own source.
+function pairLoops(id, sourceId) {
+  const seen = new Set();
+  for (let cur = sourceId; cur && !seen.has(cur); cur = db.prepare('SELECT pair_source_id FROM clusters WHERE id = ?').get(cur)?.pair_source_id) {
+    if (cur === id) return true;
+    seen.add(cur);
+  }
+  return false;
+}
+
+function validateCluster(d, cur = {}, id = null) {
   const name = String(d.name ?? cur.name ?? '').trim();
   if (!name || name.length > 64) throw new HttpError(400, 'Cluster name is required (max 64 characters)');
   const color = String(d.color ?? cur.color ?? '#00f0ff');
@@ -139,7 +161,15 @@ function validateCluster(d, cur = {}) {
   if (!Number.isInteger(backup_hour) || backup_hour < 0 || backup_hour > 23) throw new HttpError(400, 'Backup hour must be 0-23');
   const backup_keep = Number(d.backup_keep ?? cur.backup_keep ?? 8);
   if (!Number.isInteger(backup_keep) || backup_keep < 1 || backup_keep > 365) throw new HttpError(400, 'Backups to keep must be 1-365');
-  return { name, color, sync_mode, sync_interval, scope, backup_schedule, backup_hour, backup_keep };
+  let pair_source_id = d.pair_source_id === undefined ? cur.pair_source_id ?? null : (d.pair_source_id === null || d.pair_source_id === '' ? null : toId(d.pair_source_id));
+  const pair_scope = normalizeScope(d.pair_scope ?? cur.pair_scope ?? DEFAULT_PAIR_SCOPE);
+  if (pair_source_id != null) {
+    if (!db.prepare('SELECT 1 FROM clusters WHERE id = ?').get(pair_source_id)) throw new HttpError(400, 'The cluster to pair with does not exist');
+    if (id && pair_source_id === id) throw new HttpError(400, 'A cluster cannot be paired with itself');
+    if (id && pairLoops(id, pair_source_id)) throw new HttpError(400, 'That pairing would form a loop (the other cluster is already copied from this one)');
+    if (scopeEmpty(pair_scope)) throw new HttpError(400, 'Choose what the pairing should copy');
+  }
+  return { name, color, sync_mode, sync_interval, scope, backup_schedule, backup_hour, backup_keep, pair_source_id, pair_scope };
 }
 
 export const Clusters = {
@@ -149,16 +179,16 @@ export const Clusters = {
   save(id, d) {
     const cur = id ? this.get(id) : null;
     if (id && !cur) throw new HttpError(404, 'Cluster not found');
-    const v = validateCluster(d, cur || {});
+    const v = validateCluster(d, cur || {}, id);
     return transaction(() => {
       let cid = id;
       try {
         if (cur) {
-          db.prepare('UPDATE clusters SET name = ?, color = ?, sync_mode = ?, sync_interval = ?, scope = ?, backup_schedule = ?, backup_hour = ?, backup_keep = ? WHERE id = ?')
-            .run(v.name, v.color, v.sync_mode, v.sync_interval, JSON.stringify(v.scope), v.backup_schedule, v.backup_hour, v.backup_keep, id);
+          db.prepare('UPDATE clusters SET name = ?, color = ?, sync_mode = ?, sync_interval = ?, scope = ?, backup_schedule = ?, backup_hour = ?, backup_keep = ?, pair_source_id = ?, pair_scope = ? WHERE id = ?')
+            .run(v.name, v.color, v.sync_mode, v.sync_interval, JSON.stringify(v.scope), v.backup_schedule, v.backup_hour, v.backup_keep, v.pair_source_id, JSON.stringify(v.pair_scope), id);
         } else {
-          cid = Number(db.prepare('INSERT INTO clusters(name, color, sync_mode, sync_interval, scope, backup_schedule, backup_hour, backup_keep, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            .run(v.name, v.color, v.sync_mode, v.sync_interval, JSON.stringify(v.scope), v.backup_schedule, v.backup_hour, v.backup_keep, Date.now()).lastInsertRowid);
+          cid = Number(db.prepare('INSERT INTO clusters(name, color, sync_mode, sync_interval, scope, backup_schedule, backup_hour, backup_keep, pair_source_id, pair_scope, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(v.name, v.color, v.sync_mode, v.sync_interval, JSON.stringify(v.scope), v.backup_schedule, v.backup_hour, v.backup_keep, v.pair_source_id, JSON.stringify(v.pair_scope), Date.now()).lastInsertRowid);
         }
       } catch (e) {
         if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'A cluster with that name already exists');

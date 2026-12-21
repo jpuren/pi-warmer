@@ -86,6 +86,9 @@ for (const [col, def] of [
   ['backup_hour', 'INTEGER NOT NULL DEFAULT 3'],
   ['backup_keep', 'INTEGER NOT NULL DEFAULT 8'],
   ['last_backup_at', 'INTEGER'],
+  // One-way pairing: this cluster's master is copied from `pair_source_id`'s master, with `pair_scope`.
+  ['pair_source_id', 'INTEGER REFERENCES clusters(id) ON DELETE SET NULL'],
+  ['pair_scope', "TEXT NOT NULL DEFAULT '{}'"],
 ]) {
   if (!hasColumn('clusters', col)) db.exec(`ALTER TABLE clusters ADD COLUMN ${col} ${def}`);
 }

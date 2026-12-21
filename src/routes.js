@@ -6,7 +6,7 @@ import { getSetting, setSetting } from './db.js';
 import { bus } from './events.js';
 import { PiholeClient, dropClient } from './pihole.js';
 import { decrypt } from './crypto.js';
-import { Instances, Clusters, Sites, SyncLog, publicInstance, CONFIG_KEYS, GRAVITY_PARTS, DEFAULT_SCOPE, SITE_KINDS } from './store.js';
+import { Instances, Clusters, Sites, SyncLog, publicInstance, CONFIG_KEYS, GRAVITY_PARTS, DEFAULT_SCOPE, DEFAULT_PAIR_SCOPE, SITE_KINDS } from './store.js';
 import { syncCluster, checkDrift, publicStatus, forgetCluster, isRunning } from './sync.js';
 import { getSnapshot, refreshSnapshot, forgetInstance } from './monitor.js';
 import { listBackups, getBackup, backupFile, updateBackup, deleteBackup, removeBackups } from './backups.js';
@@ -62,7 +62,7 @@ export function buildRouter() {
   });
 
   // ---------- meta / settings ----------
-  r.on('GET', '/api/meta', () => ({ configKeys: CONFIG_KEYS, gravityParts: GRAVITY_PARTS, defaultScope: DEFAULT_SCOPE, siteKinds: SITE_KINDS }));
+  r.on('GET', '/api/meta', () => ({ configKeys: CONFIG_KEYS, gravityParts: GRAVITY_PARTS, defaultScope: DEFAULT_SCOPE, defaultPairScope: DEFAULT_PAIR_SCOPE, siteKinds: SITE_KINDS }));
 
   r.on('GET', '/api/settings', () => ({
     poll_interval: getSetting('poll_interval', 5),

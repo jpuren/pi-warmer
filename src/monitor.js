@@ -324,7 +324,7 @@ function buildSnapshot() {
     },
     clusters: clusters.map((c) => ({
       id: c.id, name: c.name, color: c.color, syncMode: c.sync_mode, syncInterval: c.sync_interval,
-      lastSyncAt: c.last_sync_at, lastSyncStatus: c.last_sync_status, ...publicStatus(c.id),
+      lastSyncAt: c.last_sync_at, lastSyncStatus: c.last_sync_status, pairSourceId: c.pair_source_id ?? null, ...publicStatus(c.id),
       versions: clusterVersions(instances.filter((i) => i.clusterId === c.id)),
     })),
     instances,
