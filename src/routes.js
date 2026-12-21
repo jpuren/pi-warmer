@@ -12,6 +12,7 @@ import { getSnapshot, refreshSnapshot, forgetInstance } from './monitor.js';
 import { listBackups, getBackup, backupFile, updateBackup, deleteBackup, removeBackups } from './backups.js';
 import { backupInstance, restoreBackup, currentSummaries, nextBackupAt } from './backup-jobs.js';
 import { probeSettings, probeInstance, forgetProbe } from './probe.js';
+import { alertConfig, listAlerts, clearHistory, saveRules, Channels, publicChannel, testChannel, activeCount } from './alerts.js';
 import { getInsights, forgetInsights } from './insights.js';
 import { readRecords, saveRecords } from './dns-records.js';
 
@@ -309,6 +310,18 @@ export function buildRouter() {
     refreshSnapshot();
     return p;
   });
+  // ---------- alerts ----------
+  r.on('GET', '/api/alerts', () => listAlerts());
+  r.on('GET', '/api/alerts/config', () => alertConfig());
+  r.on('PUT', '/api/alerts/rules', async ({ req }) => saveRules(await readJson(req)));
+  r.on('POST', '/api/alerts/clear', () => { clearHistory(); return { ok: true }; });
+  r.on('POST', '/api/alerts/channels', async ({ req }) => Channels.save(null, await readJson(req)));
+  r.on('POST', '/api/alerts/channels/test', async ({ req }) => {
+    const d = await readJson(req);
+    return testChannel({ id: d.id ? idParam(d.id) : null, type: d.type, config: d.config });
+  });
+  r.on('PUT', '/api/alerts/channels/:id', async ({ req, params }) => Channels.save(idParam(params.id), await readJson(req)));
+  r.on('DELETE', '/api/alerts/channels/:id', ({ params }) => { Channels.remove(idParam(params.id)); return { ok: true }; });
   // ---------- query insights ----------
   r.on('GET', '/api/insights', ({ query }) => getInsights({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
@@ -344,7 +357,9 @@ export function buildRouter() {
     });
     const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     send('snapshot', getSnapshot());
+    send('alerts', { active: activeCount() });
     const handlers = {
+      alerts: (d) => send('alerts', d),
       snapshot: (d) => send('snapshot', d),
       'cluster-status': (d) => send('cluster-status', d),
       'sync-progress': (d) => send('sync-progress', d),

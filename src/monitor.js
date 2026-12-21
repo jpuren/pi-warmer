@@ -19,6 +19,77 @@ const MAX_SOURCE_NODES = 18; // subnet nodes drawn; the rest are merged per site
 const MAX_UPSTREAM_NODES = 10;
 
 
+// "Refusing queries": FTL answers REFUSED when it is overloaded (too many concurrent
+// queries) or rate-limits a client. Pi-hole only exposes cumulative reply counters,
+// so pi-warmer watches how fast REFUSED grows relative to all new queries.
+const REFUSE_WINDOW_MS = 60 * 1000;
+const REFUSE_MIN_COUNT = 20; // refused replies inside the window before it counts
+const REFUSE_MIN_RATIO = 0.5; // ...and they must be this share of the new queries
+function trackRefusals(s, replies, total, now) {
+  const refused = Number(replies?.REFUSED) || 0;
+  const last = s.lastCounts;
+  s.lastCounts = { refused, total };
+  const win = (s.refuseWin ||= []);
+  // Counters shrink as old queries leave the 24 h window (or reset on restart): ignore negative steps.
+  if (last) win.push({ t: now, r: Math.max(0, refused - last.refused), n: Math.max(0, total - last.total) });
+  while (win.length && now - win[0].t > REFUSE_WINDOW_MS) win.shift();
+  const r = win.reduce((a, w) => a + w.r, 0);
+  const n = Math.max(r, win.reduce((a, w) => a + w.n, 0));
+  const ratio = n ? r / n : 0;
+  s.refused = { count: r, ratio, windowSec: win.length ? Math.round((now - win[0].t) / 1000) + 1 : 0 };
+  s.refuseFlag = r >= REFUSE_MIN_COUNT && ratio >= REFUSE_MIN_RATIO;
+}
+const REFUSE_CLIENT_MIN = 5; // refused replies for one client inside the window before it counts as throttled
+// Who is being refused? Asks the query log for recent REFUSED replies, but only
+// when the counter says there are some, so a healthy Pi-hole costs nothing extra.
+async function refusedClients(c, now) {
+  try {
+    const until = Math.floor(now / 1000);
+    const res = await c.get(`/api/queries?from=${until - 60}&until=${until}&reply=REFUSED&length=200`, { timeout: 8000 });
+    const m = new Map();
+    for (const q of res?.queries || []) {
+      const ip = q.client?.ip;
+      if (!ip) continue;
+      const e = m.get(ip) || { ip, name: q.client?.name || '', count: 0 };
+      e.count++;
+      m.set(ip, e);
+    }
+    return [...m.values()].sort((a, b) => b.count - a.count).slice(0, 5);
+  } catch {
+    return null; // filter unsupported or query log unavailable: fall back to counters only
+  }
+}
+// Two different problems share the REFUSED reply:
+//   refusing   the server refuses most queries from everyone (overload / capacity): an outage
+//   throttled  one or a few clients are refused (rate limiting) while the server still answers others
+async function classifyRefusals(s, c, inst, now) {
+  const r = s.refused;
+  if (!r || r.count < 1) {
+    s.refusedClients = [];
+    s.cliAt = 0;
+    s.refusing = null;
+    s.throttled = null;
+    s.wasConcentrated = false;
+    return;
+  }
+  if (now - (s.cliAt || 0) >= 10000) {
+    s.cliAt = now;
+    s.refusedClients = await refusedClients(c, now);
+  }
+  const list = s.refusedClients;
+  const sum = (list || []).reduce((a, x) => a + x.count, 0);
+  // The query log can lag the counters (or already be empty while they still show the burst),
+  // so with no clients to look at, keep the previous verdict until the counters clear.
+  const concentrated = list?.length ? list[0].count / sum >= 0.8 : !!(list && s.wasConcentrated);
+  s.wasConcentrated = concentrated;
+  const probe = publicProbe(inst.id);
+  // A concentrated refusal pattern while pi-warmer's own DNS probe is answered = rate limiting, not an outage.
+  const serverWide = s.refuseFlag && !(concentrated && (probe ? probe.ok : true));
+  s.refusing = serverWide ? { ...r, topClient: list?.[0] ? { ip: list[0].ip, name: list[0].name, share: list[0].count / sum } : null } : null;
+  const hot = (list || []).filter((x) => x.count >= REFUSE_CLIENT_MIN);
+  // When the whole server is refusing, per-client alerts would only repeat the same problem.
+  s.throttled = hot.length && !serverWide ? hot.map((x) => ({ ...x })) : null;
+}
 const ema = (prev, next, k = 0.35) => (prev == null || !Number.isFinite(prev) ? next : prev + (next - prev) * k);
 
 async function pollOne(inst) {
@@ -40,6 +111,7 @@ async function pollOne(inst) {
     }
     const q = summary?.queries || {};
     const total = Number(q.total) || 0;
+    trackRefusals(s, q.replies, total, Date.now());
     // `frequency` is the recent queries-per-second rate; fall back to the 24h average.
     const qpm = typeof q.frequency === 'number' ? q.frequency * 60 : total / 1440;
     const pct = Number(q.percent_blocked) || (total ? ((Number(q.blocked) || 0) / total) * 100 : 0);
@@ -71,6 +143,7 @@ async function pollOne(inst) {
       name: cl.name || '',
       rate: (s.qpm * (Number(cl.count) || 0)) / topTotal,
     }));
+    await classifyRefusals(s, c, inst, Date.now());
     const upTotal = Math.max(1, Number(upstreams?.total_queries) || total);
     const ups = (upstreams?.upstreams || []).map((u) => {
       const ip = String(u.ip ?? '');
@@ -92,6 +165,12 @@ async function pollOne(inst) {
   } catch (e) {
     s.online = false;
     s.error = e.message;
+    s.lastCounts = null;
+    s.refuseWin = [];
+    s.refusing = null;
+    s.throttled = null;
+    s.refusedClients = [];
+    s.refused = null;
     s.qpm = 0;
     s.clients = [];
     s.upstreams = [];
@@ -203,6 +282,9 @@ function buildSnapshot() {
       activeClients: s.activeClients || 0, gravityDomains: s.gravityDomains || 0, gravityUpdated: s.gravityUpdated || null,
       blocking: s.blocking ?? null, version: s.version || null,
       dns: i.enabled ? publicProbe(i.id) : null,
+      refusing: s.online && i.enabled ? s.refusing || null : null,
+      refused: s.online && i.enabled ? s.refused || null : null,
+      throttled: s.online && i.enabled ? s.throttled || null : null,
     };
   });
 

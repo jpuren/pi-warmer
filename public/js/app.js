@@ -85,6 +85,7 @@ function clusterQuick(clusterId, focusId) {
     const d = drift[m.id];
     const badge = m.role === 'master' ? masterBadge()
       : !m.online ? '<span class="badge err">offline</span>'
+      : S.snapshot?.instances.find((x) => x.id === m.id)?.refusing ? '<span class="badge err">refusing</span>'
       : d?.error ? '<span class="badge err">error</span>'
       : d?.parts?.length ? '<span class="badge warn">drift</span>'
       : d ? '<span class="badge ok">in sync</span>' : '<span class="badge muted">unchecked</span>';
@@ -230,6 +231,7 @@ const VIEWS = {
   insights: { title: 'Insights', render: (root) => renderInsights(root, viewCtx()) },
   dns: { title: 'DNS records', render: (root) => renderDns(root, viewCtx()) },
   backups: { title: 'Backups', render: renderBackups },
+  alerts: { title: 'Alerts', render: (root) => renderAlerts(root, viewCtx()) },
   log: { title: 'Activity', render: renderLog },
   settings: { title: 'Settings', render: renderSettings },
 };
@@ -292,6 +294,14 @@ function startLive() {
     S.snapshot = JSON.parse(e.data);
     connAlive();
     onSnapshot();
+  });
+  es.addEventListener('alerts', (e) => {
+    const n = JSON.parse(e.data).active;
+    const changed = n !== S.alertCount;
+    S.alertCount = n;
+    const nav = $('.nav a[data-view=alerts]');
+    if (nav) { nav.classList.toggle('has-dot', n > 0); nav.classList.toggle('alert', n > 0); nav.title = n ? `${n} active alert${n === 1 ? '' : 's'}` : ''; }
+    if (changed && S.view === 'alerts') refreshAlerts(viewCtx());
   });
   es.addEventListener('cluster-status', (e) => {
     const d = JSON.parse(e.data);
@@ -528,12 +538,15 @@ function renderSide() {
     <button class="btn sm ghost close" data-act="close">✕</button>
     <h2>${esc(d.name)}</h2>
     <div class="btn-row">
-      ${d.online ? '<span class="badge ok">online</span>' : `<span class="badge err">${d.enabled ? 'offline' : 'disabled'}</span>`}
+      ${d.online ? (d.refusing ? '<span class="badge err">refusing queries</span>' : '<span class="badge ok">online</span>') : `<span class="badge err">${d.enabled ? 'offline' : 'disabled'}</span>`}
+      ${d.online && d.dns && !d.dns.ok ? '<span class="badge err">DNS not answering</span>' : ''}
       ${d.role === 'master' ? masterBadge() : d.role ? '<span class="badge info">slave</span>' : ''}
       ${updateBadge(d.version)}
       ${d.blocking && d.blocking !== 'enabled' ? `<span class="badge warn">blocking ${esc(d.blocking)}</span>` : ''}
     </div>
     ${d.error && d.enabled ? `<p class="err-text">${esc(d.error)}</p>` : ''}
+    ${d.throttled ? `<p class="warn-text">Rate-limited client${d.throttled.length > 1 ? 's' : ''}: ${d.throttled.map((t) => `${esc(t.name || t.ip)} (${t.count} refused/min)`).join(', ')}.</p>` : ''}
+    ${d.refusing ? `<p class="err-text">Refusing ${Math.round(d.refusing.ratio * 100)}% of new queries (${num(d.refusing.count)} in ${d.refusing.windowSec}s): overloaded or rate-limiting.${d.refusing.topClient ? ` Most refused: ${esc(d.refusing.topClient.name || d.refusing.topClient.ip)} (${Math.round(d.refusing.topClient.share * 100)}%).` : ''}</p>` : ''}
     ${d.version?.updateAvailable ? `<div class="upd-note"><b>⬆ Update available</b><div>${d.version.updates.map(esc).join('<br>')}</div><div class="dim small">${esc(UPDATE_HOW)}</div></div>` : ''}
     <dl class="kv">
       <dt>Cluster</dt><dd>${cl ? esc(cl.name) : '—'}</dd>
@@ -1050,7 +1063,7 @@ function updateInstanceStatus() {
     const d = S.snapshot?.instances.find((i) => i.id === Number(tr.dataset.inst));
     if (!d) continue;
     $('.st', tr).innerHTML = !d.enabled ? '<span class="badge muted">disabled</span>'
-      : d.online ? `<span class="badge ok">online</span> <span class="dim small">${d.latencyMs} ms</span>`
+      : d.online ? `${d.refusing ? '<span class="badge err">refusing queries</span>' : '<span class="badge ok">online</span>'} <span class="dim small">API ${d.latencyMs} ms</span>${dnsBadge(d)}${d.refusing ? `<div class="err-text">${Math.round(d.refusing.ratio * 100)}% of new queries refused (${num(d.refusing.count)} in ${d.refusing.windowSec}s)</div>` : ''}${d.throttled ? `<div class="warn-text small">${d.throttled.length} client${d.throttled.length > 1 ? 's' : ''} rate-limited: ${d.throttled.map((t) => esc(t.name || t.ip)).join(', ')}</div>` : ''}`
       : `<span class="badge err">offline</span><div class="err-text">${esc(d.error || '')}</div>`;
     $('.rate', tr).textContent = d.online ? `${fmtRate(d.qpm)} q/m` : '—';
     $('.blk', tr).textContent = d.online ? pct(d.blockedPct) : '—';

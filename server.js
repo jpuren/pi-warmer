@@ -9,6 +9,7 @@ import { logoutAll } from './src/pihole.js';
 import { startBackupScheduler, stopBackupScheduler } from './src/backup-jobs.js';
 import { indexExistingBackups } from './src/backups.js';
 import { startProbes, stopProbes } from './src/probe.js';
+import { startAlerts, stopAlerts } from './src/alerts.js';
 
 const router = buildRouter();
 
@@ -47,6 +48,7 @@ server.listen(config.port, config.host, () => {
   startScheduler();
   startBackupScheduler();
   startProbes();
+  startAlerts();
 });
 
 let stopping = false;
@@ -58,6 +60,7 @@ async function shutdown() {
   stopScheduler();
   stopBackupScheduler();
   stopProbes();
+  stopAlerts();
   server.close();
   // Release our Pi-hole API sessions so we don't hold their limited seats.
   await Promise.race([logoutAll(), new Promise((r) => setTimeout(r, 3000))]);

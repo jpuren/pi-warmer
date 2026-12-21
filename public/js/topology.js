@@ -833,9 +833,10 @@ export class Topology {
     const selected = this.selected === d.id;
     let col = n.cluster ? hexRgb(n.cluster.color) : C.cyan;
     const syncing = this.progress[d.id];
-    if (!d.online) col = C.red;
+    const bad = !d.online || !!d.refusing; // refusing queries counts as an outage
+    if (bad) col = C.red;
     const base = ctx.globalAlpha;
-    if (!d.online) ctx.globalAlpha = base * (0.55 + 0.25 * Math.sin(this.t * 9) * Math.sin(this.t * 3.3));
+    if (bad) ctx.globalAlpha = base * (0.55 + 0.25 * Math.sin(this.t * 9) * Math.sin(this.t * 3.3));
     const r = n.r * (hovered ? 1.08 : 1);
 
     glow(ctx, col, n.x, n.y, r * (2.2 + 0.8 * n.i), 0.55 + 0.4 * n.i);
@@ -907,6 +908,7 @@ export class Topology {
     const showCrown = isMaster && !syncing && d.online;
     if (syncing) { sub = `⟳ ${syncing.toUpperCase()}`; subCol = rgba(C.white, 0.95); }
     else if (!d.online) { sub = d.enabled ? 'OFFLINE' : 'DISABLED'; subCol = rgba(C.red, 0.95); }
+    else if (d.refusing) { sub = `REFUSING ${Math.round(d.refusing.ratio * 100)}%`; subCol = rgba(C.red, 0.95); }
     else { sub = `${isMaster ? 'MASTER · ' : ''}${fmtRate(d.qpm)} q/m`; subCol = isMaster ? rgba(GOLD, 1) : rgba(col, 0.95); }
     const subX = lx + (showCrown ? 13 : 0);
     ctx.textAlign = 'left';
