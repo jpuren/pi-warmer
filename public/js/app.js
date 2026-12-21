@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { Topology, fmtRate, KIND_LABELS } from './topology.js';
 import { runWizard } from './wizard.js';
+import { renderInsights, renderDns, renderAlerts, refreshAlerts } from './views.js';
 
 // ------------------------------------------------------------------ state
 const S = {
@@ -226,11 +227,14 @@ const VIEWS = {
   network: { title: 'Network', render: renderNetwork },
   clusters: { title: 'Clusters', render: renderClusters },
   instances: { title: 'Instances', render: renderInstances },
+  insights: { title: 'Insights', render: (root) => renderInsights(root, viewCtx()) },
   backups: { title: 'Backups', render: renderBackups },
   log: { title: 'Activity', render: renderLog },
   settings: { title: 'Settings', render: renderSettings },
 };
 
+// Shared helpers handed to the view modules in views.js.
+const viewCtx = () => ({ S, $, $$, esc, api, toast, openModal, confirmModal, ago, when, num, pct, applyColors, clusterCache, instanceCache, loadData });
 function renderShell() {
   $('#app').innerHTML = `
     <div class="shell">

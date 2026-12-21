@@ -12,6 +12,7 @@ import { getSnapshot, refreshSnapshot, forgetInstance } from './monitor.js';
 import { listBackups, getBackup, backupFile, updateBackup, deleteBackup, removeBackups } from './backups.js';
 import { backupInstance, restoreBackup, currentSummaries, nextBackupAt } from './backup-jobs.js';
 import { probeSettings, probeInstance, forgetProbe } from './probe.js';
+import { getInsights, forgetInsights } from './insights.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -146,6 +147,7 @@ export function buildRouter() {
     dropClient(id);
     forgetInstance(id);
     forgetProbe(id);
+    forgetInsights();
     removeBackups(id);
     refreshSnapshot();
     return { ok: true };
@@ -306,6 +308,11 @@ export function buildRouter() {
     refreshSnapshot();
     return p;
   });
+  // ---------- query insights ----------
+  r.on('GET', '/api/insights', ({ query }) => getInsights({
+    clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
+    force: query.get('refresh') === '1',
+  }));
   // ---------- sync log ----------
   r.on('GET', '/api/sync-log', ({ query }) => SyncLog.list({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
