@@ -1,0 +1,269 @@
+// A fleet of fake Pi-hole v6 API servers with simulated DNS traffic, for
+// developing and demoing pi-warmer without real hardware.
+//
+//   MOCK_COUNT=5 MOCK_PORT=8081 MOCK_PASSWORD=mock node mock/mock-pihole.js
+//
+// Implements the subset of the API pi-warmer uses. The "Teleporter ZIP" is a
+// JSON payload behind a ZIP magic header - only this mock understands it.
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const COUNT = Number(process.env.MOCK_COUNT || 5);
+const BASE_PORT = Number(process.env.MOCK_PORT || 8081);
+const PASSWORD = process.env.MOCK_PASSWORD ?? 'mock';
+const MUTATE = process.env.MOCK_MUTATE !== '0';
+
+const CLIENTS = [
+  // home LAN
+  ['192.168.1.10', 'desktop-jarvis'], ['192.168.1.11', 'laptop-nova'], ['192.168.1.20', 'living-room-tv'],
+  ['192.168.1.40', 'nas-vault'], ['192.168.1.41', 'printer'], ['192.168.1.50', 'xbox'], ['192.168.1.80', 'homeassistant'],
+  // wifi
+  ['192.168.10.30', 'phone-orion'], ['192.168.10.31', 'phone-vega'], ['192.168.10.70', 'tablet-lyra'], ['192.168.10.91', 'kindle'],
+  // IoT VLAN
+  ['192.168.20.21', 'smart-fridge'], ['192.168.20.60', 'thermostat'], ['192.168.20.61', 'doorbell-cam'],
+  ['192.168.20.92', 'speaker-kitchen'], ['192.168.20.93', 'speaker-office'], ['192.168.20.94', 'robot-vacuum'],
+  // guest network
+  ['192.168.50.101', ''], ['192.168.50.102', ''], ['192.168.50.117', ''],
+  // WireGuard road warriors
+  ['10.8.0.2', 'wg-phone-orion'], ['10.8.0.3', 'wg-laptop-work'], ['10.8.0.7', 'wg-tablet'],
+  // branch office over site-to-site VPN
+  ['10.20.0.15', 'office-pc-1'], ['10.20.0.16', 'office-pc-2'], ['10.20.1.40', 'office-printer'],
+  // cloud VPC resolver forwarders
+  ['172.31.12.8', 'aws-bastion'], ['172.31.40.19', 'aws-k8s-node'],
+  // IPv6 + loopback
+  ['fd00:1::a1', 'desktop-jarvis-v6'], ['fd00:1::b2', 'laptop-nova-v6'], ['127.0.0.1', 'localhost'],
+];
+const UPSTREAMS = [['1.1.1.1', 'one.one.one.one'], ['9.9.9.9', 'dns9.quad9.net'], ['8.8.8.8', 'dns.google'], ['208.67.222.222', 'resolver1.opendns.com']];
+
+const now = () => Math.floor(Date.now() / 1000);
+const rand = (a, b) => a + Math.random() * (b - a);
+
+function baseGravity(i) {
+  const lists = [
+    { address: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts', type: 'block', comment: 'Migrated from /etc/pihole/adlists.list' },
+    { address: 'https://big.oisd.nl', type: 'block', comment: 'oisd big' },
+  ];
+  const domains = [
+    { domain: 'ads.example.com', type: 'deny', kind: 'exact', comment: '' },
+    { domain: '(\\.|^)doubleclick\\.net$', type: 'deny', kind: 'regex', comment: 'regex' },
+    { domain: 'safe.example.org', type: 'allow', kind: 'exact', comment: '' },
+  ];
+  // Make some instances differ so drift shows up straight away.
+  if (i % 3 === 0) {
+    lists.push({ address: 'https://v.firebog.net/hosts/Easyprivacy.txt', type: 'block', comment: 'firebog privacy' });
+    domains.push({ domain: 'telemetry.vendor.io', type: 'deny', kind: 'exact', comment: 'added on master' });
+  }
+  let id = 1;
+  return {
+    groups: [{ id: 0, name: 'Default', enabled: true, comment: 'The default group' }, ...(i % 3 === 0 ? [{ id: 1, name: 'Kids', enabled: true, comment: '' }] : [])],
+    lists: lists.map((l) => ({ id: id++, enabled: true, groups: [0], date_added: now(), date_modified: now(), ...l })),
+    domains: domains.map((d) => ({ id: id++, enabled: true, groups: [0], unicode: d.domain, date_added: now(), date_modified: now(), ...d })),
+    clients: i % 3 === 0 ? [{ id: 1, client: '192.168.1.70', name: 'tablet-lyra', comment: 'kids tablet', groups: [0, 1] }] : [],
+  };
+}
+
+function makeNode(i) {
+  const weights = CLIENTS.map(() => Math.pow(Math.random(), 2.2));
+  // Each node sees a subset of clients
+  const clientIdx = CLIENTS.map((_, k) => k).filter(() => Math.random() > 0.35);
+  const upIdx = UPSTREAMS.map((_, k) => k).filter((k) => (k + i) % 3 !== 0);
+  const qps = rand(0.5, 6) * (i === 0 ? 2 : 1);
+  const n = {
+    name: `pihole-${i + 1}`,
+    qps,
+    base: qps,
+    blockedRatio: rand(0.12, 0.32),
+    cacheRatio: rand(0.25, 0.4),
+    total: 0, blocked: 0, cached: 0, forwarded: 0,
+    clientCounts: new Map(),
+    upCounts: new Map(),
+    clientIdx, upIdx, weights,
+    sessions: new Map(),
+    downUntil: 0,
+    gravity: baseGravity(i),
+    config: {
+      dns: {
+        upstreams: upIdx.map((k) => UPSTREAMS[k][0]),
+        hosts: i % 3 === 0 ? ['192.168.1.40 nas.lan', '192.168.1.80 ha.lan', '192.168.1.2 pihole.lan'] : ['192.168.1.40 nas.lan'],
+        cnameRecords: [],
+        revServers: [],
+        dnssec: false,
+      },
+      misc: { dnsmasq_lines: [] },
+      webserver: { api: { pwhash: 'secret-hash', app_sudo: false } },
+    },
+    gravityUpdated: now() - 3600 * rand(1, 30),
+  };
+  // Pre-fill roughly 24h of history
+  advance(n, 86400 * 0.4);
+  return n;
+}
+
+function advance(n, seconds) {
+  const q = n.qps * seconds;
+  const blocked = q * n.blockedRatio;
+  const cached = q * n.cacheRatio;
+  const fwd = q - blocked - cached;
+  n.total += q; n.blocked += blocked; n.cached += cached; n.forwarded += fwd;
+  const wsum = n.clientIdx.reduce((a, k) => a + n.weights[k], 0) || 1;
+  for (const k of n.clientIdx) n.clientCounts.set(k, (n.clientCounts.get(k) || 0) + (q * n.weights[k]) / wsum);
+  n.upCounts.set('blocklist', (n.upCounts.get('blocklist') || 0) + blocked);
+  n.upCounts.set('cache', (n.upCounts.get('cache') || 0) + cached);
+  n.upIdx.forEach((k, j) => n.upCounts.set(k, (n.upCounts.get(k) || 0) + (fwd * (j === 0 ? 0.6 : 0.4 / Math.max(1, n.upIdx.length - 1)))));
+}
+
+function send(res, status, data, headers = {}) {
+  const body = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data));
+  res.writeHead(status, { 'Content-Type': Buffer.isBuffer(data) ? 'application/zip' : 'application/json', 'Content-Length': body.length, ...headers });
+  res.end(body);
+}
+
+const unauthorized = (res) => send(res, 401, { error: { key: 'unauthorized', message: 'Unauthorized', hint: null } });
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+function parseMultipart(buf, contentType) {
+  const boundary = /boundary=(.+)$/.exec(contentType || '')?.[1];
+  if (!boundary) return {};
+  const out = {};
+  const s = buf.toString('latin1');
+  for (const part of s.split(`--${boundary}`)) {
+    const m = /name="([^"]+)"[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n([\s\S]*)\r\n$/.exec(part);
+    if (m) out[m[1]] = Buffer.from(m[2], 'latin1');
+  }
+  return out;
+}
+
+function deepMerge(target, src) {
+  for (const [k, v] of Object.entries(src)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) deepMerge((target[k] ??= {}), v);
+    else target[k] = v;
+  }
+}
+
+function makeServer(n, port) {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const p = url.pathname;
+    const body = await readBody(req);
+    await new Promise((r) => setTimeout(r, rand(5, 40)));
+
+    if (Date.now() < n.downUntil) return send(res, 503, { error: { message: 'FTL restarting' } });
+
+    if (p === '/api/auth' && req.method === 'POST') {
+      let pw = '';
+      try { pw = JSON.parse(body.toString()).password; } catch { /* empty */ }
+      if (PASSWORD && pw !== PASSWORD) return send(res, 401, { session: { valid: false, totp: false, sid: null, validity: -1, message: 'password incorrect' }, took: 0.001 });
+      const sid = crypto.randomBytes(16).toString('base64');
+      n.sessions.set(sid, Date.now());
+      return send(res, 200, { session: { valid: true, totp: false, sid: PASSWORD ? sid : null, csrf: 'x', validity: 1800, message: 'password correct' }, took: 0.002 });
+    }
+    const sid = req.headers['x-ftl-sid'];
+    if (PASSWORD && !n.sessions.has(sid)) return unauthorized(res);
+    if (p === '/api/auth' && req.method === 'DELETE') {
+      n.sessions.delete(sid);
+      res.writeHead(204).end();
+      return;
+    }
+
+    const g = n.gravity;
+    switch (`${req.method} ${p}`) {
+      case 'GET /api/info/version':
+        return send(res, 200, { version: { core: { local: { version: 'v6.1.0', branch: 'master' } }, web: { local: { version: 'v6.1.0' } }, ftl: { local: { version: 'v6.1' } }, docker: { local: null } } });
+      case 'GET /api/stats/summary':
+        return send(res, 200, {
+          queries: {
+            total: Math.round(n.total), blocked: Math.round(n.blocked), percent_blocked: (n.blocked / n.total) * 100,
+            unique_domains: Math.round(n.total / 37), forwarded: Math.round(n.forwarded), cached: Math.round(n.cached),
+            frequency: n.qps, types: {}, status: {}, replies: {},
+          },
+          clients: { active: n.clientIdx.length, total: n.clientIdx.length + 3 },
+          gravity: { domains_being_blocked: 120000 + g.lists.length * 81234, last_update: Math.round(n.gravityUpdated) },
+          took: 0.003,
+        });
+      case 'GET /api/stats/upstreams':
+        return send(res, 200, {
+          upstreams: [...n.upCounts.entries()].map(([k, c]) => (typeof k === 'string'
+            ? { ip: k, name: k, port: -1, count: Math.round(c), statistics: { response: 0, variance: 0 } }
+            : { ip: UPSTREAMS[k][0], name: UPSTREAMS[k][1], port: 53, count: Math.round(c), statistics: { response: rand(0.008, 0.04), variance: 0.002 } })),
+          forwarded_queries: Math.round(n.forwarded), total_queries: Math.round(n.total), took: 0.002,
+        });
+      case 'GET /api/stats/top_clients': {
+        const count = Number(url.searchParams.get('count')) || 10;
+        const list = [...n.clientCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, count)
+          .map(([k, c]) => ({ ip: CLIENTS[k][0], name: CLIENTS[k][1], count: Math.round(c) }));
+        return send(res, 200, { clients: list, total_queries: Math.round(n.total), blocked_queries: Math.round(n.blocked), took: 0.002 });
+      }
+      case 'GET /api/dns/blocking':
+        return send(res, 200, { blocking: 'enabled', timer: null, took: 0.001 });
+      case 'GET /api/groups': return send(res, 200, { groups: g.groups });
+      case 'GET /api/lists': return send(res, 200, { lists: g.lists });
+      case 'GET /api/domains': return send(res, 200, { domains: g.domains });
+      case 'GET /api/clients': return send(res, 200, { clients: g.clients });
+      case 'GET /api/config': return send(res, 200, { config: n.config });
+      case 'PATCH /api/config': {
+        try { deepMerge(n.config, JSON.parse(body.toString()).config || {}); } catch { return send(res, 400, { error: { message: 'Invalid JSON' } }); }
+        return send(res, 200, { config: n.config });
+      }
+      case 'GET /api/teleporter': {
+        const payload = Buffer.from(JSON.stringify({ gravity: g, config: n.config }));
+        const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(36), payload]);
+        return send(res, 200, zip, { 'Content-Disposition': `attachment; filename="pi-hole_${n.name}_teleporter.zip"` });
+      }
+      case 'POST /api/teleporter': {
+        const parts = parseMultipart(body, req.headers['content-type']);
+        if (!parts.file) return send(res, 400, { error: { message: 'No file' } });
+        const data = JSON.parse(parts.file.subarray(40).toString('latin1'));
+        const sel = parts.import ? JSON.parse(parts.import.toString()) : null;
+        const files = [];
+        const want = (t) => !sel || sel.gravity?.[t];
+        if (want('group')) { g.groups = data.gravity.groups; files.push('etc/pihole/gravity.db->group'); }
+        if (want('adlist')) { g.lists = data.gravity.lists; files.push('etc/pihole/gravity.db->adlist'); }
+        if (want('domainlist')) { g.domains = data.gravity.domains; files.push('etc/pihole/gravity.db->domainlist'); }
+        if (want('client')) { g.clients = data.gravity.clients; files.push('etc/pihole/gravity.db->client'); }
+        if (!sel || sel.config) { n.config = data.config; files.push('etc/pihole/pihole.toml'); }
+        console.log(`[${n.name}] teleporter import: ${files.join(', ')}`);
+        res.on('finish', () => { n.downUntil = Date.now() + 2500; }); // simulate FTL restart
+        return send(res, 200, { files, took: 0.2 });
+      }
+      case 'POST /api/action/gravity': {
+        await new Promise((r) => setTimeout(r, 1500));
+        n.gravityUpdated = now();
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('  [i] Neutrino emissions detected...\n  [✓] Pulling blocklist source list into range\n  [✓] Done.\n');
+        return;
+      }
+      default:
+        return send(res, 404, { error: { key: 'not_found', message: 'Not found', hint: p } });
+    }
+  }).listen(port, () => console.log(`mock ${n.name} -> http://localhost:${port}  (password: ${PASSWORD || '<none>'})`));
+}
+
+const nodes = Array.from({ length: COUNT }, (_, i) => makeNode(i));
+nodes.forEach((n, i) => makeServer(n, BASE_PORT + i));
+
+// Traffic simulation: random walk with occasional bursts.
+setInterval(() => {
+  for (const n of nodes) {
+    n.qps = Math.max(0.05, n.qps + (n.base - n.qps) * 0.1 + rand(-0.4, 0.4) * n.base * 0.3);
+    if (Math.random() < 0.01) n.qps *= rand(2, 5);
+    advance(n, 1);
+  }
+}, 1000);
+
+// Occasionally add a domain on the first node so cluster drift / auto-sync can be seen.
+if (MUTATE) {
+  let k = 0;
+  setInterval(() => {
+    const g = nodes[0].gravity;
+    const id = Math.max(0, ...g.domains.map((d) => d.id), ...g.lists.map((l) => l.id)) + 1;
+    g.domains.push({ id, domain: `tracker-${++k}.example.net`, unicode: `tracker-${k}.example.net`, type: 'deny', kind: 'exact', enabled: true, comment: 'mock mutation', groups: [0], date_added: now(), date_modified: now() });
+    console.log(`[${nodes[0].name}] added tracker-${k}.example.net`);
+  }, 3 * 60 * 1000);
+}

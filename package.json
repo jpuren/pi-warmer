@@ -1,0 +1,17 @@
+{
+  "name": "pi-warmer",
+  "version": "0.1.0",
+  "description": "Cluster, sync and monitor Pi-hole v6 instances from one futuristic control plane.",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
+    "mock": "node mock/mock-pihole.js",
+    "seed:demo": "node --disable-warning=ExperimentalWarning scripts/seed-demo.js"
+  },
+  "license": "MIT"
+}

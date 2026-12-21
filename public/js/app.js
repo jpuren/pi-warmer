@@ -1,0 +1,1499 @@
+import { api } from './api.js';
+import { Topology, fmtRate, KIND_LABELS } from './topology.js';
+import { runWizard } from './wizard.js';
+
+// ------------------------------------------------------------------ state
+const S = {
+  user: null,
+  meta: null,
+  snapshot: null,
+  progress: {}, // instanceId -> phase
+  es: null,
+  topo: null,
+  selected: null,
+  view: null,
+  live: false,
+};
+
+// ------------------------------------------------------------------ helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}k` : Math.round(n).toLocaleString());
+const pct = (n) => `${(n || 0).toFixed(1)}%`;
+
+function ago(ts) {
+  if (!ts) return 'never';
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 5) return 'just now';
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return new Date(ts).toLocaleDateString();
+}
+const when = (ts) => (ts ? new Date(ts).toLocaleString() : '—');
+
+const PART_LABELS = { group: 'groups', adlist: 'adlists', domainlist: 'domains', client: 'clients' };
+const partLabel = (p) => (p.startsWith('config:') ? p.slice(7) : PART_LABELS[p] || p);
+
+export function toast(msg, kind = 'info', ms = 4200) {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+// Apply CSS custom properties from data attributes (inline style attributes are blocked by our CSP).
+function applyColors(root) {
+  for (const el of $$('[data-color]', root)) el.style.setProperty('--c', el.dataset.color);
+}
+
+// ------------------------------------------------------------------ cluster quick actions (network view)
+function clusterQuick(clusterId, focusId) {
+  const c = S.snapshot?.clusters.find((x) => x.id === clusterId);
+  if (!c) return;
+  showTip(null);
+  const members = S.snapshot.instances.filter((i) => i.clusterId === c.id)
+    .sort((a, b) => (a.role === 'master' ? -1 : b.role === 'master' ? 1 : a.name.localeCompare(b.name)));
+  const master = members.find((m) => m.role === 'master');
+  const slaves = members.filter((m) => m.role !== 'master');
+  const drift = c.drift || {};
+  const drifting = slaves.filter((m) => drift[m.id]?.parts?.length);
+  const rows = members.map((m) => {
+    const d = drift[m.id];
+    const badge = m.role === 'master' ? masterBadge()
+      : !m.online ? '<span class="badge err">offline</span>'
+      : d?.error ? '<span class="badge err">error</span>'
+      : d?.parts?.length ? '<span class="badge warn">drift</span>'
+      : d ? '<span class="badge ok">in sync</span>' : '<span class="badge muted">unchecked</span>';
+    const sub = m.role === 'master' ? 'source of truth'
+      : d?.error ? esc(d.error)
+      : d?.parts?.length ? `differs: ${esc(d.parts.map(partLabel).join(', '))}` : '';
+    return `<li class="two-col ${m.id === focusId ? 'focus' : ''}"><div><div class="name">${esc(m.name)}</div><div class="sub">${sub}</div></div>${badge}</li>`;
+  }).join('');
+  const canSync = master && slaves.length && !c.syncing;
+  const summary = c.syncing ? 'A sync is running now.'
+    : drifting.length ? `${drifting.length} of ${slaves.length} slave${slaves.length === 1 ? '' : 's'} differ${drifting.length === 1 ? 's' : ''} from <b>${esc(master?.name || 'the master')}</b>. Sync copies the master's configuration onto ${drifting.length === 1 ? 'it' : 'them'}. Each slave is backed up first.`
+    : 'All slaves match the master.';
+  const { form, close } = openModal({
+    title: c.name,
+    body: `<p class="muted">${summary}</p>
+      <ul class="members">${rows}</ul>
+      <div class="small dim">Last checked ${ago(c.checkedAt)}${c.lastSyncAt ? ` · last sync ${ago(c.lastSyncAt)} (${esc(c.lastSyncStatus)})` : ''}</div>
+      <div class="btn-row mt">
+      <button type="button" class="btn primary" data-q="sync" ${canSync ? '' : 'disabled'}>Sync now</button>
+      <button type="button" class="btn" data-q="force" ${canSync ? '' : 'disabled'} title="Push everything in scope, even if no drift is detected">Force push</button>
+      <button type="button" class="btn ghost" data-q="check" ${c.syncing ? 'disabled' : ''}>Re-check</button>
+      <a class="btn ghost" href="#/clusters" data-q="open">Cluster settings</a>
+      </div>`,
+  });
+  form.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-q]');
+    if (!b) return;
+    if (b.dataset.q === 'open') { expanded.add(String(c.id)); saveExpanded(); close(); return; }
+    b.disabled = true;
+    try {
+      if (b.dataset.q === 'check') {
+        await api('POST', `/clusters/${c.id}/check`);
+        close();
+        clusterQuick(c.id, focusId); // reopen with fresh results
+        return;
+      }
+      await api('POST', `/clusters/${c.id}/sync`, { force: b.dataset.q === 'force' });
+      toast(`Syncing ${c.name}…`);
+      close();
+    } catch (err) {
+      $('.form-error', form).textContent = err.message;
+      b.disabled = false;
+    }
+  });
+}
+
+// ------------------------------------------------------------------ modal
+function openModal({ title, body, submitLabel = 'Save', wide = false, danger = false, onSubmit, onOpen, extraActions = '' }) {
+  const root = $('#modal-root');
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `
+    <form class="modal panel ${wide ? 'wide' : ''}" novalidate>
+      <h2>${esc(title)}</h2>
+      <div class="modal-body">${body}</div>
+      <div class="form-error"></div>
+      <div class="actions">
+        ${extraActions}
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Cancel</button>
+        ${onSubmit ? `<button type="submit" class="btn ${danger ? 'danger' : 'primary'}">${esc(submitLabel)}</button>` : ''}
+      </div>
+    </form>`;
+  root.append(wrap);
+  const form = $('form', wrap);
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+  $('[data-close]', wrap).addEventListener('click', close);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', form);
+    $('.form-error', form).textContent = '';
+    btn.disabled = true;
+    try {
+      if ((await onSubmit(form)) !== false) close();
+    } catch (err) {
+      $('.form-error', form).textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  onOpen?.(form, close);
+  setTimeout(() => $('input:not([type=hidden]):not([type=checkbox]), select', form)?.focus(), 30);
+  return { form, close };
+}
+
+function confirmModal(title, message, label = 'Confirm') {
+  return new Promise((resolve) => {
+    let ok = false;
+    const { form } = openModal({
+      title, body: `<p>${message}</p>`, submitLabel: label, danger: true,
+      onSubmit: () => { ok = true; },
+    });
+    const obs = new MutationObserver(() => { if (!form.isConnected) { obs.disconnect(); resolve(ok); } });
+    obs.observe($('#modal-root'), { childList: true });
+  });
+}
+
+// ------------------------------------------------------------------ auth
+function renderAuth(setup) {
+  stopLive();
+  $('#app').innerHTML = `
+    <div class="auth-wrap">
+      <div class="auth-bg" aria-hidden="true"><div class="auth-grid"></div></div>
+      <form class="auth-card panel" novalidate>
+        <div class="logo">
+          <img src="/favicon.svg" alt="">
+          <div class="brand"><span>pi-warmer</span></div>
+          <p>${setup ? 'First run: create the administrator account' : 'Pi-hole cluster control plane'}</p>
+        </div>
+        <label class="field"><span>Username</span><input type="text" name="username" autocomplete="username" required></label>
+        <label class="field"><span>Password</span><input type="password" name="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required></label>
+        ${setup ? '<label class="field"><span>Confirm password</span><input type="password" name="confirm" autocomplete="new-password" required></label>' : ''}
+        <div class="form-error"></div>
+        <button class="btn primary" type="submit">${setup ? 'Initialise' : 'Engage'}</button>
+      </form>
+    </div>`;
+  const form = $('form');
+  $('input', form).focus();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const err = $('.form-error', form);
+    err.textContent = '';
+    if (setup && f.password !== f.confirm) { err.textContent = 'Passwords do not match'; return; }
+    try {
+      await api('POST', setup ? '/auth/setup' : '/auth/login', { username: f.username, password: f.password });
+      boot();
+    } catch (ex) {
+      err.textContent = ex.message;
+    }
+  });
+}
+
+// ------------------------------------------------------------------ shell
+const VIEWS = {
+  network: { title: 'Network', render: renderNetwork },
+  clusters: { title: 'Clusters', render: renderClusters },
+  instances: { title: 'Instances', render: renderInstances },
+  backups: { title: 'Backups', render: renderBackups },
+  log: { title: 'Activity', render: renderLog },
+  settings: { title: 'Settings', render: renderSettings },
+};
+
+function renderShell() {
+  $('#app').innerHTML = `
+    <div class="shell">
+      <header class="topbar">
+        <a class="brand" href="#/network"><img src="/favicon.svg" alt=""><span>pi-warmer</span></a>
+        <nav class="nav">${Object.entries(VIEWS).map(([k, v]) => `<a href="#/${k}" data-view="${k}">${v.title}</a>`).join('')}</nav>
+        <div class="user"><span><i class="live-dot" id="live-dot"></i><span id="live-label">offline</span></span>
+          <span>${esc(S.user.username)}</span>
+          <button class="btn sm ghost" id="logout">Log out</button></div>
+      </header>
+      <div class="conn-banner" id="conn" hidden role="alert"></div>
+      <main id="view"></main>
+    </div>`;
+  $('#logout').addEventListener('click', async () => {
+    await api('POST', '/auth/logout').catch(() => {});
+    S.user = null;
+    location.hash = '';
+    boot();
+  });
+}
+
+function route() {
+  if (!S.user) return;
+  const parts = (location.hash.replace(/^#\/?/, '') || 'network').split('/');
+  let name = parts[0];
+  if (name === 'sites') name = 'clusters'; // sites now live inside clusters
+  const view = VIEWS[name] ? name : 'network';
+  for (const a of $$('.nav a')) a.classList.toggle('active', a.dataset.view === view);
+  if (S.topo && view !== 'network') { S.topo.destroy(); S.topo = null; }
+  S.view = view;
+  document.title = `${VIEWS[view].title} · pi-warmer`;
+  VIEWS[view].render($('#view'), parts[1]);
+}
+
+function setLive(on) {
+  S.live = on;
+  $('#live-dot')?.classList.toggle('on', on);
+  const l = $('#live-label');
+  if (l) l.textContent = on ? 'live' : 'reconnecting';
+}
+
+function startLive() {
+  stopLive();
+  const es = new EventSource('/api/events');
+  S.es = es;
+  es.addEventListener('open', () => setLive(true));
+  es.addEventListener('error', () => {
+    setLive(false);
+    connLost('The connection to the pi-warmer server was lost.');
+    // A closed stream won't retry on its own (e.g. server restarted, session expired).
+    if (es.readyState === EventSource.CLOSED) scheduleReconnect();
+  });
+  es.addEventListener('snapshot', (e) => {
+    S.snapshot = JSON.parse(e.data);
+    connAlive();
+    onSnapshot();
+  });
+  es.addEventListener('cluster-status', (e) => {
+    const d = JSON.parse(e.data);
+    const c = S.snapshot?.clusters.find((x) => x.id === d.clusterId);
+    if (c) Object.assign(c, d);
+    onSnapshot();
+  });
+  es.addEventListener('sync-progress', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.phase) S.progress[d.instanceId] = d.phase;
+    else delete S.progress[d.instanceId];
+    S.topo?.setProgress(d.instanceId, d.phase);
+    if (S.view === 'clusters') updateClusterProgress();
+  });
+  es.addEventListener('sync-done', (e) => {
+    const d = JSON.parse(e.data);
+    const name = S.snapshot?.clusters.find((c) => c.id === d.clusterId)?.name || 'Cluster';
+    if (d.trigger === 'auto' && !d.changed && d.status !== 'error') return;
+    const msg = {
+      ok: `${name}: sync complete`, 'in-sync': `${name}: already in sync`,
+      partial: `${name}: sync finished with problems`, error: `${name}: sync failed${d.error ? ` - ${d.error}` : ''}`,
+    }[d.status] || `${name}: ${d.status}`;
+    toast(msg, d.status === 'error' ? 'err' : d.status === 'partial' ? 'warn' : 'ok');
+    if (S.view === 'log') renderLog($('#view'));
+  });
+  es.addEventListener('backup-done', (e) => {
+    const d = JSON.parse(e.data);
+    if (!d.ok) toast(`${d.cluster ? `${d.cluster}: ` : ''}scheduled backup failed - ${d.error}`, 'err', 8000);
+    if (S.view === 'backups') refreshBackups();
+  });
+  es.addEventListener('restore-done', (e) => {
+    const d = JSON.parse(e.data);
+    toast(d.ok ? `${d.target} restored` : `Restore of ${d.target} failed: ${d.error}`, d.ok ? 'ok' : 'err', 8000);
+    if (S.view === 'backups') refreshBackups();
+    if (S.view === 'log') renderLog($('#view'));
+  });
+}
+
+function stopLive() {
+  S.es?.close();
+  S.es = null;
+}
+
+// ---------------------------------------------------------------- connection watchdog
+// Data on screen is only trustworthy while snapshots keep arriving. If the
+// stream drops, or goes quiet for 3 poll intervals, warn and mark the view stale.
+S.lastMsgAt = 0;
+S.connLost = false;
+
+function connAlive() {
+  S.lastMsgAt = Date.now();
+  if (!S.connLost) return;
+  S.connLost = false;
+  document.body.classList.remove('stale');
+  $('#conn')?.setAttribute('hidden', '');
+  S.topo?.setStale(false);
+  toast('Reconnected to pi-warmer', 'ok');
+  route(); // reload the current page's data
+}
+
+function connLost(reason) {
+  if (!S.user) return;
+  if (!S.connLost) {
+    S.connLost = true;
+    S.lostReason = reason;
+    document.body.classList.add('stale');
+    S.topo?.setStale(true);
+  }
+  renderConnBanner();
+}
+
+function renderConnBanner() {
+  const el = $('#conn');
+  if (!el || !S.connLost) return;
+  const asOf = S.snapshot?.ts;
+  el.innerHTML = `<b>⚠ Server unreachable</b> ${esc(S.lostReason || '')}
+    ${asOf ? `Showing data from <b>${new Date(asOf).toLocaleTimeString()}</b> (${ago(asOf)}), which may be out of date.` : ''}
+    <span class="dim">Reconnecting…</span>`;
+  el.removeAttribute('hidden');
+}
+
+let reconnectTimer = null;
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(async () => {
+    try {
+      const st = await api('GET', '/auth/status');
+      if (!st.user) { boot(); return; }
+      startLive();
+    } catch {
+      scheduleReconnect();
+    }
+  }, 3000);
+}
+
+setInterval(() => {
+  if (!S.user || !S.es) return;
+  const limit = Math.max(15000, (S.snapshot?.pollInterval || 5) * 3000);
+  if (S.lastMsgAt && Date.now() - S.lastMsgAt > limit) connLost('No updates have arrived from the pi-warmer server.');
+  if (S.connLost) renderConnBanner(); // keep the "x ago" fresh
+}, 2000);
+
+window.addEventListener('pw:network-error', () => connLost('The pi-warmer server is not responding.'));
+
+function onSnapshot() {
+  if (S.view === 'network') updateNetwork();
+  else if (S.view === 'clusters') refreshClusterCards();
+  else if (S.view === 'instances') updateInstanceStatus();
+}
+
+// ------------------------------------------------------------------ network view
+function renderNetwork(root) {
+  root.innerHTML = `
+    <section class="network">
+      <canvas id="topo" aria-label="Network topology"></canvas>
+      <div class="hud" id="hud"></div>
+      <div class="tooltip" id="tip"></div>
+      <aside class="side-panel panel" id="side"></aside>
+      <div class="legend">
+        <span><i class="lg-cyan"></i>Site traffic (site colour)</span>
+        <span><i class="lg-violet"></i>Forwarded</span>
+        <span><i class="lg-lime"></i>Cache</span>
+        <span><i class="lg-mag"></i>Blocked</span>
+        <span><i class="lg-amber"></i>Config drift</span>
+      </div>
+      <div class="perf" id="perf" hidden></div>
+      <div class="empty-state" id="empty" hidden>
+        <div>
+          <h2>No resolvers online</h2>
+          <p class="muted">Register your Pi-hole v6 instances to light up the grid.</p>
+          <a class="btn primary" href="#/instances">Add instance</a>
+        </div>
+      </div>
+    </section>`;
+  for (const [cls, color] of [['lg-cyan', '#00f0ff'], ['lg-violet', '#8a5cff'], ['lg-lime', '#39ff88'], ['lg-mag', '#ff2bd6'], ['lg-amber', '#ffb020']]) {
+    const el = $(`.${cls}`, root);
+    el.style.background = color;
+    el.style.color = color;
+  }
+  // Append ?perf to the URL to show a frame-rate readout.
+  const perf = new URLSearchParams(location.search).has('perf');
+  S.topo = new Topology($('#topo'), {
+    onHover: showTip,
+    onSelect: selectInstance,
+    onCluster: clusterQuick,
+    onPerf: perf ? (p) => {
+      const el = $('#perf');
+      if (!el) return;
+      el.hidden = false;
+      el.textContent = `${p.fps.toFixed(0)} fps · draw ${p.jsMs.toFixed(1)} ms · ${p.quality ? 'full' : 'reduced'} quality · ${p.particles} particles · ${p.px} @${p.dpr}x`;
+    } : null,
+  });
+  for (const [id, phase] of Object.entries(S.progress)) S.topo.setProgress(Number(id), phase);
+  if (S.selected) S.topo.setSelected(S.selected);
+  updateNetwork();
+}
+
+function updateNetwork() {
+  const s = S.snapshot;
+  if (!s || !S.topo) return;
+  S.topo.update(s);
+  const t = s.totals;
+  const synced = s.clusters.filter((c) => c.checkedAt && !c.error && !Object.values(c.drift || {}).some((d) => d.error || d.parts?.length)).length;
+  $('#hud').innerHTML = `
+    <div class="stat"><b>${fmtRate(t.qpm)}</b><span>Queries / min</span></div>
+    <div class="stat mag"><b>${pct(t.blockedPct)}</b><span>Blocked 24h</span></div>
+    <div class="stat"><b>${num(t.queries)}</b><span>Queries 24h</span></div>
+    <div class="stat lime"><b>${t.online}/${t.instances}</b><span>Nodes online</span></div>
+    <div class="stat"><b>${synced}/${s.clusters.length}</b><span>Clusters synced</span></div>`;
+  $('#empty').hidden = s.instances.length > 0 && t.online > 0;
+  if (!s.instances.length) $('#empty h2').textContent = 'No resolvers registered';
+  else $('#empty h2').textContent = 'No resolvers online';
+  if (S.selected) renderSide();
+}
+
+function showTip(node, x, y) {
+  const tip = $('#tip');
+  if (!tip) return;
+  if (!node) { tip.classList.remove('show'); return; }
+  const d = node.data;
+  let html;
+  if (node.kind === 'pihole') {
+    const cl = S.snapshot.clusters.find((c) => c.id === d.clusterId);
+    html = `<div class="t-title">${esc(d.name)}</div><dl class="kv">
+      <dt>Status</dt><dd>${d.online ? 'online' : esc(d.error || 'offline')}</dd>
+      ${cl ? `<dt>Cluster</dt><dd>${esc(cl.name)} · ${esc(d.role)}</dd>` : ''}
+      <dt>Rate</dt><dd>${fmtRate(d.qpm)} q/m</dd>
+      <dt>Queries 24h</dt><dd>${num(d.total)}</dd>
+      <dt>Blocked</dt><dd>${pct(d.blockedPct)}</dd>
+      <dt>Latency</dt><dd>${d.latencyMs ?? '—'} ms</dd></dl>
+      <div class="dim small">Click for details</div>`;
+  } else if (node.kind === 'source') {
+    const site = node.site;
+    const links = Object.entries(d.links || {}).sort((a, b) => b[1] - a[1])
+      .map(([id, r]) => `<dt>→ ${esc(S.snapshot.instances.find((i) => i.id === Number(id))?.name || id)}</dt><dd>${fmtRate(r)} q/m</dd>`).join('');
+    const top = (d.top || []).map((c) => `<dt>${esc(c.label)}</dt><dd>${fmtRate(c.rate)} q/m</dd>`).join('');
+    html = `<div class="t-title">${esc(d.label)}</div>
+      <div class="dim small">${site ? `${esc(site.name)} · ${esc(KIND_LABELS[site.kind] || site.kind)}` : ''}${site?.kind === 'unmapped' && !d.other ? ' · assign it under Sites' : ''}</div>
+      <dl class="kv"><dt>Rate</dt><dd>${fmtRate(d.rate)} q/m</dd>${d.clientCount ? `<dt>Clients seen</dt><dd>${d.clientCount}</dd>` : ''}${links}</dl>
+      ${top ? `<div class="tip-sub">Busiest clients</div><dl class="kv">${top}</dl>` : ''}
+      ${d.other ? '<div class="dim small">Queries from clients beyond the top-client lists Pi-hole reports.</div>' : ''}`;
+  } else {
+    const links = Object.entries(d.links || {}).sort((a, b) => b[1] - a[1])
+      .map(([id, r]) => `<dt>${esc(S.snapshot.instances.find((i) => i.id === Number(id))?.name || id)}</dt><dd>${fmtRate(r)} q/m</dd>`).join('');
+    html = `<div class="t-title">${esc(d.label)}</div>
+      ${d.ip && d.ip !== d.label && !['blocklist', 'cache'].includes(d.ip) ? `<div class="dim small mono">${esc(d.ip)}</div>` : ''}
+      <dl class="kv"><dt>Total</dt><dd>${fmtRate(d.rate)} q/m</dd>${links}</dl>`;
+  }
+  tip.innerHTML = html;
+  tip.classList.add('show');
+  const pw = tip.offsetWidth, ph = tip.offsetHeight;
+  const W = tip.parentElement.clientWidth, H = tip.parentElement.clientHeight;
+  tip.style.left = `${Math.min(W - pw - 10, x + 16)}px`;
+  tip.style.top = `${Math.min(H - ph - 10, Math.max(10, y - ph / 2))}px`;
+}
+
+function selectInstance(id) {
+  S.selected = id;
+  S.topo?.setSelected(id);
+  renderSide();
+}
+
+function renderSide() {
+  const side = $('#side');
+  if (!side) return;
+  const d = S.snapshot?.instances.find((i) => i.id === S.selected);
+  if (!d) { side.classList.remove('open'); return; }
+  const cl = S.snapshot.clusters.find((c) => c.id === d.clusterId);
+  const drift = cl?.drift?.[d.id];
+  side.innerHTML = `
+    <button class="btn sm ghost close" data-act="close">✕</button>
+    <h2>${esc(d.name)}</h2>
+    <div class="btn-row">
+      ${d.online ? '<span class="badge ok">online</span>' : `<span class="badge err">${d.enabled ? 'offline' : 'disabled'}</span>`}
+      ${d.role === 'master' ? masterBadge() : d.role ? '<span class="badge info">slave</span>' : ''}
+      ${d.blocking && d.blocking !== 'enabled' ? `<span class="badge warn">blocking ${esc(d.blocking)}</span>` : ''}
+    </div>
+    ${d.error && d.enabled ? `<p class="err-text">${esc(d.error)}</p>` : ''}
+    <dl class="kv">
+      <dt>Cluster</dt><dd>${cl ? esc(cl.name) : '—'}</dd>
+      ${drift ? `<dt>Sync state</dt><dd>${drift.error ? 'unreachable' : drift.parts.length ? `drift: ${drift.parts.map(partLabel).join(', ')}` : 'in sync'}</dd>` : ''}
+      <dt>Live rate</dt><dd>${fmtRate(d.qpm)} q/m</dd>
+      <dt>Queries 24h</dt><dd>${num(d.total)}</dd>
+      <dt>Blocked 24h</dt><dd>${num(d.blocked)} (${pct(d.blockedPct)})</dd>
+      <dt>Cached</dt><dd>${num(d.cached)}</dd>
+      <dt>Forwarded</dt><dd>${num(d.forwarded)}</dd>
+      <dt>Active clients</dt><dd>${d.activeClients}</dd>
+      <dt>Gravity domains</dt><dd>${num(d.gravityDomains)}</dd>
+      <dt>Gravity updated</dt><dd>${ago(d.gravityUpdated)}</dd>
+      <dt>Version</dt><dd>${esc(d.version?.core || '—')}</dd>
+      <dt>FTL</dt><dd>${esc(d.version?.ftl || '—')}</dd>
+      <dt>API latency</dt><dd>${d.latencyMs ?? '—'} ms</dd>
+      <dt>Last seen</dt><dd>${ago(d.lastSeen)}</dd>
+    </dl>
+    <div class="btn-row">
+      <a class="btn sm" href="${esc(d.url)}/admin/" target="_blank" rel="noopener noreferrer">Open admin ↗</a>
+      <a class="btn sm ghost" href="#/instances">Manage</a>
+    </div>`;
+  side.classList.add('open');
+  $('[data-act=close]', side).addEventListener('click', () => selectInstance(null));
+}
+
+// ------------------------------------------------------------------ clusters view (cluster › sites › networks)
+let clusterCache = [];
+let instanceCache = [];
+let siteCache = [];
+// Cluster boxes start closed; remember the ones the user opened.
+const expanded = new Set(JSON.parse(localStorage.getItem('pw.expanded') || '[]'));
+const saveExpanded = () => localStorage.setItem('pw.expanded', JSON.stringify([...expanded]));
+const CROWN = '<svg class="crown" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19V7l5.5 4.5L12 4l4.5 7.5L22 7v12z"/></svg>';
+const masterBadge = () => `<span class="badge master plain">${CROWN} master</span>`;
+
+async function loadData() {
+  [clusterCache, instanceCache, siteCache] = await Promise.all([api('GET', '/clusters'), api('GET', '/instances'), api('GET', '/sites')]);
+  if (!S.meta) S.meta = await api('GET', '/meta');
+}
+
+async function renderClusters(root) {
+  root.innerHTML = `
+    <div class="page">
+      <div class="page-head">
+        <div><h1>Clusters</h1><div class="subtitle">Cluster › Sites › Networks. Each master is authoritative and its slaves mirror it; sites are the networks the cluster serves.</div></div>
+        <div class="btn-row"><button class="btn" data-act="new-site">+ New site</button><button class="btn primary" data-act="new-cluster">+ New cluster</button></div>
+      </div>
+      <div id="cluster-list"><div class="muted">Loading…</div></div>
+    </div>`;
+  $('[data-act=new-cluster]', root).addEventListener('click', () => editCluster(null));
+  $('[data-act=new-site]', root).addEventListener('click', () => editSite(null));
+  $('#cluster-list', root).addEventListener('click', onClusterAction);
+  await loadData();
+  drawClusterCards();
+}
+
+const liveCluster = (id) => S.snapshot?.clusters.find((c) => c.id === id);
+const liveSite = (site) => S.snapshot?.sites.find((x) => x.key === `s${site.id}`);
+const sourcesFor = (site) => (S.snapshot?.sources || []).filter((src) => src.siteKey === `s${site.id}`);
+
+// Discovered (unmapped) networks, keyed by the cluster(s) whose Pi-holes they reach ('none' = no cluster).
+function discoveredByCluster() {
+  const instCluster = new Map((S.snapshot?.instances || []).map((i) => [String(i.id), i.clusterId]));
+  const out = new Map();
+  for (const d of S.snapshot?.discovered || []) {
+    const ids = new Set(Object.keys(d.links || {}).map((k) => instCluster.get(k)).filter(Boolean));
+    for (const k of ids.size ? ids : ['none']) {
+      if (!out.has(k)) out.set(k, []);
+      out.get(k).push(d);
+    }
+  }
+  return out;
+}
+
+function siteBlock(site) {
+  const live = liveSite(site);
+  const srcs = sourcesFor(site);
+  const kind = S.meta.siteKinds[site.kind]?.label || site.kind;
+  return `<div class="site-block" data-site="${site.id}" data-color="${esc(site.color)}">
+    <div class="site-head">
+      <span class="kind-pill">${esc(kind)}</span><b>${esc(site.name)}</b>
+      <span class="spacer"></span>
+      <span class="mono small rate">${live ? fmtRate(live.rate) : '0'} q/m</span>
+      <button class="btn sm ghost" data-act="edit-site">Edit</button>
+      <button class="btn sm ghost" data-act="delete-site">Delete</button>
+    </div>
+    <ul class="nets">${site.subnets.map((c) => {
+      const src = srcs.find((x) => x.cidr === c);
+      return `<li><span class="mono">${esc(c)}</span><span class="mono small muted">${src ? `${src.clientCount} client${src.clientCount === 1 ? '' : 's'} · ${fmtRate(src.rate)} q/m` : 'idle'}</span></li>`;
+    }).join('') || '<li><span class="dim small">No networks yet</span></li>'}</ul>
+  </div>`;
+}
+
+function discoveredBlock(list, clusterId) {
+  if (!list?.length) return '';
+  const own = siteCache.filter((s) => s.cluster_id === clusterId);
+  const others = siteCache.filter((s) => s.cluster_id !== clusterId);
+  const opt = (s) => `<option value="${s.id}">${esc(s.name)}</option>`;
+  const options = own.length && others.length
+    ? `<optgroup label="This cluster">${own.map(opt).join('')}</optgroup><optgroup label="Other sites">${others.map(opt).join('')}</optgroup>`
+    : siteCache.map(opt).join('');
+  return `<div class="disc">
+    <h4>Discovered networks <span class="dim">· not in any site</span></h4>
+    ${list.map((d) => `<div class="disc-row" data-cidr="${esc(d.cidr)}">
+      <span class="mono">${esc(d.cidr)}</span>
+      <span class="mono small muted">${fmtRate(d.rate)} q/m</span>
+      <span class="small dim ellip">${d.top.map((c) => esc(c.label)).join(', ')}</span>
+      <span class="btn-row end">${siteCache.length ? `<select class="sel-sm">${options}</select><button class="btn sm" data-act="assign">Assign</button>` : ''}
+        <button class="btn sm ghost" data-act="new-from">New site</button></span>
+    </div>`).join('')}
+  </div>`;
+}
+
+function clusterBox(c, disc) {
+  const live = liveCluster(c.id) || c.status || {};
+  const drift = live.drift || {};
+  const syncing = live.syncing;
+  const open = expanded.has(String(c.id));
+  const members = c.members.map((m) => {
+    const inst = S.snapshot?.instances.find((i) => i.id === m.id);
+    const dr = drift[m.id];
+    let badge;
+    if (m.role === 'master') badge = masterBadge();
+    else if (!dr) badge = '<span class="badge muted">unchecked</span>';
+    else if (dr.error) badge = '<span class="badge err">error</span>';
+    else if (dr.parts.length) badge = '<span class="badge warn">drift</span>';
+    else badge = '<span class="badge ok">in sync</span>';
+    const sub = m.role !== 'master' && dr?.parts?.length ? `differs: ${dr.parts.map(partLabel).join(', ')}` : dr?.error ? esc(dr.error) : esc(inst?.url || '');
+    return `<li data-member="${m.id}">
+      <div><div class="name">${esc(m.name)} ${inst && !inst.online ? '<span class="badge err plain">offline</span>' : ''}</div><div class="sub">${sub}</div></div>
+      <span class="phase">${esc(S.progress[m.id] || '')}</span>
+      ${badge}</li>`;
+  }).join('') || '<li><span class="muted">No members</span></li>';
+  const scopeTxt = [
+    ...Object.entries(c.scope.gravity).filter(([, v]) => v).map(([k]) => PART_LABELS[k]),
+    ...c.scope.config.map((k) => S.meta?.configKeys[k] || k),
+  ].join(' · ') || 'nothing selected';
+  const hasMaster = c.members.some((m) => m.role === 'master');
+  const hasSlaves = c.members.some((m) => m.role !== 'master');
+  const sites = siteCache.filter((s) => s.cluster_id === c.id);
+  const qpm = (S.snapshot?.instances || []).filter((i) => i.clusterId === c.id).reduce((a, i) => a + i.qpm, 0);
+  const status = syncing ? '<span class="badge busy">syncing</span>' : live.error ? '<span class="badge err">error</span>'
+    : Object.values(drift).some((d) => d.error || d.parts?.length) ? '<span class="badge warn">attention</span>'
+    : live.checkedAt ? '<span class="badge ok">healthy</span>' : '<span class="badge muted">pending</span>';
+  return `<section class="panel cluster-box ${open ? 'open' : ''}" data-cluster="${c.id}" data-color="${esc(c.color)}">
+    <header class="cbox-head" data-act="toggle">
+      <span class="chev">▸</span>
+      <div><h2>${esc(c.name)}</h2>
+        <div class="cluster-meta">${c.sync_mode === 'auto' ? `Auto-heal every ${c.sync_interval} min` : `Manual · drift check every ${c.sync_interval} min`}
+          · ${c.members.length} resolver${c.members.length === 1 ? '' : 's'} · ${sites.length} site${sites.length === 1 ? '' : 's'}</div></div>
+      <span class="spacer"></span>
+      <span class="stat-mini"><b class="mono">${fmtRate(qpm)}</b> q/m</span>
+      ${status}
+    </header>
+    <div class="cbox-body" ${open ? '' : 'hidden'}>
+      <div class="cbox-col">
+        <h3>Resolvers</h3>
+        ${live.error ? `<p class="err-text">${esc(live.error)}</p>` : ''}
+        <ul class="members">${members}</ul>
+        <div class="small muted">Sync scope: ${esc(scopeTxt)}</div>
+        <div class="small dim">Last sync: ${c.last_sync_at ? `${ago(c.last_sync_at)} (${esc(c.last_sync_status)})` : 'never'} · checked ${ago(live.checkedAt)}</div>
+        <div class="small dim">Backups: ${c.backup_schedule === 'off' ? 'not scheduled' : `${SCHEDULE_LABEL[c.backup_schedule].toLowerCase()} at ${hourLabel(c.backup_hour)} · next ${until(c.next_backup_at)}`}${c.last_backup_at ? ` · last ${ago(c.last_backup_at)}` : ''} · <a href="#/backups">history</a></div>
+        <div class="btn-row mt">
+          <button class="btn sm primary" data-act="sync" ${syncing || !hasMaster || !hasSlaves ? 'disabled' : ''}>Sync now</button>
+          <button class="btn sm" data-act="force" ${syncing || !hasMaster || !hasSlaves ? 'disabled' : ''} title="Push everything in scope, even if no drift is detected">Force push</button>
+          <button class="btn sm" data-act="check" ${syncing ? 'disabled' : ''}>Check drift</button>
+          <button class="btn sm" data-act="backup-master" ${hasMaster ? '' : 'disabled'}>Back up master</button>
+          <button class="btn sm ghost" data-act="edit">Settings</button>
+          <button class="btn sm ghost" data-act="delete">Delete</button>
+        </div>
+      </div>
+      <div class="cbox-col cbox-sites">
+        <h3 class="row-h">Sites &amp; networks <button class="btn sm" data-act="add-site">+ Site</button></h3>
+        ${sites.map(siteBlock).join('') || '<p class="dim small">No sites yet. Add the networks this cluster serves (LAN, Wi-Fi, VPN…).</p>'}
+        ${discoveredBlock(disc.get(c.id), c.id)}
+      </div>
+    </div>
+  </section>`;
+}
+
+function unassignedBox(disc) {
+  const sites = siteCache.filter((s) => !s.cluster_id);
+  const loose = instanceCache.filter((i) => !i.cluster_id);
+  const list = disc.get('none');
+  if (!sites.length && !loose.length && !list?.length) return '';
+  const open = expanded.has('none');
+  return `<section class="panel cluster-box unassigned ${open ? 'open' : ''}" data-cluster="none" data-color="#5a6e82">
+    <header class="cbox-head" data-act="toggle"><span class="chev">▸</span>
+      <div><h2>Unassigned</h2><div class="cluster-meta">Resolvers and sites not in any cluster</div></div></header>
+    <div class="cbox-body" ${open ? '' : 'hidden'}>
+      <div class="cbox-col">
+        <h3>Resolvers</h3>
+        <ul class="members">${loose.map((i) => `<li class="two-col"><div><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.url)}</div></div><span class="badge muted">standalone</span></li>`).join('')
+          || '<li><span class="dim small">Every resolver is in a cluster.</span></li>'}</ul>
+      </div>
+      <div class="cbox-col cbox-sites">
+        <h3 class="row-h">Sites &amp; networks <button class="btn sm" data-act="add-site">+ Site</button></h3>
+        ${sites.map(siteBlock).join('') || '<p class="dim small">No unassigned sites.</p>'}
+        ${discoveredBlock(list, null)}
+      </div>
+    </div>
+  </section>`;
+}
+
+function drawClusterCards() {
+  const list = $('#cluster-list');
+  if (!list) return;
+  // Don't yank a dropdown out from under the user; try again shortly.
+  if (document.activeElement?.tagName === 'SELECT' && list.contains(document.activeElement)) {
+    refreshClusterCards();
+    return;
+  }
+  const picked = new Map($$('[data-cidr] select', list).map((s) => [`${s.closest('[data-cluster]').dataset.cluster}|${s.closest('[data-cidr]').dataset.cidr}`, s.value]));
+  const disc = discoveredByCluster();
+  list.innerHTML = (clusterCache.map((c) => clusterBox(c, disc)).join('') + unassignedBox(disc))
+    || `<div class="panel pad"><h3>No clusters yet</h3><p class="muted">Create a cluster, choose a master Pi-hole and the slaves that should mirror it, then add the sites it serves.</p></div>`;
+  for (const s of $$('[data-cidr] select', list)) {
+    const v = picked.get(`${s.closest('[data-cluster]').dataset.cluster}|${s.closest('[data-cidr]').dataset.cidr}`);
+    if (v) s.value = v;
+  }
+  applyColors(list);
+}
+
+let refreshTimer = null;
+function refreshClusterCards() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(drawClusterCards, 250);
+}
+
+function updateClusterProgress() {
+  for (const li of $$('[data-member]')) {
+    $('.phase', li).textContent = S.progress[li.dataset.member] || '';
+  }
+}
+
+async function reloadClusters() {
+  await loadData();
+  drawClusterCards();
+}
+
+async function onClusterAction(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const box = btn.closest('[data-cluster]');
+  const key = box?.dataset.cluster;
+  const id = key === 'none' ? null : Number(key);
+  const c = clusterCache.find((x) => x.id === id);
+  const site = siteCache.find((s) => s.id === Number(btn.closest('[data-site]')?.dataset.site));
+  const cidr = btn.closest('[data-cidr]')?.dataset.cidr;
+  try {
+    switch (btn.dataset.act) {
+      case 'toggle': {
+        if (e.target.closest('button, select, a')) return;
+        const open = !box.classList.contains('open');
+        box.classList.toggle('open', open);
+        $('.cbox-body', box).hidden = !open;
+        if (open) expanded.add(key);
+        else expanded.delete(key);
+        saveExpanded();
+        break;
+      }
+      case 'sync':
+      case 'force': {
+        if (btn.dataset.act === 'force' && !(await confirmModal('Force push',
+          `Push the full sync scope from the master of <b>${esc(c.name)}</b> to every slave, even where no drift is detected? Slaves are backed up first.`, 'Force push'))) return;
+        btn.disabled = true;
+        await api('POST', `/clusters/${id}/sync`, { force: btn.dataset.act === 'force' });
+        toast(`${c.name}: sync started`);
+        break;
+      }
+      case 'check':
+        btn.disabled = true;
+        await api('POST', `/clusters/${id}/check`);
+        await reloadClusters();
+        break;
+      case 'edit':
+        editCluster(c);
+        break;
+      case 'delete':
+        if (await confirmModal('Delete cluster', `Delete cluster <b>${esc(c.name)}</b>? Its Pi-holes and sites are kept but become unassigned.`, 'Delete')) {
+          await api('DELETE', `/clusters/${id}`);
+          await reloadClusters();
+          toast('Cluster deleted', 'ok');
+        }
+        break;
+      case 'backup-master': {
+        const m = c.members.find((x) => x.role === 'master');
+        await takeBackup(m.id, btn);
+        await reloadClusters();
+        break;
+      }
+      case 'add-site':
+        editSite(null, [], id);
+        break;
+      case 'edit-site':
+        editSite(site);
+        break;
+      case 'delete-site':
+        if (await confirmModal('Delete site', `Delete site <b>${esc(site.name)}</b>? Its networks go back to being grouped automatically.`, 'Delete')) {
+          await api('DELETE', `/sites/${site.id}`);
+          await reloadClusters();
+          toast('Site deleted', 'ok');
+        }
+        break;
+      case 'new-from':
+        editSite(null, [cidr], id);
+        break;
+      case 'assign': {
+        const target = siteCache.find((s) => s.id === Number($('select', btn.closest('[data-cidr]')).value));
+        if (!target) return;
+        btn.disabled = true;
+        await api('PUT', `/sites/${target.id}`, { subnets: [...target.subnets, cidr] });
+        toast(`${cidr} → ${target.name}`, 'ok');
+        await reloadClusters();
+        break;
+      }
+      default:
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+    btn.disabled = false;
+  }
+}
+
+function editCluster(c) {
+  const meta = S.meta;
+  const scope = c?.scope || meta.defaultScope;
+  const available = instanceCache.filter((i) => !i.cluster_id || i.cluster_id === c?.id);
+  const masterId = c?.members.find((m) => m.role === 'master')?.id;
+  const slaveIds = new Set(c?.members.filter((m) => m.role !== 'master').map((m) => m.id) || []);
+  const body = `
+    <div class="two">
+      <label class="field"><span>Name</span><input type="text" name="name" value="${esc(c?.name || '')}" maxlength="64" required></label>
+      <label class="field"><span>Colour</span><input type="color" name="color" value="${esc(c?.color || '#00f0ff')}"></label>
+    </div>
+    <div class="two">
+      <label class="field"><span>Master (authoritative)</span>
+        <select name="master_id"><option value="">— none —</option>
+          ${available.map((i) => `<option value="${i.id}" ${i.id === masterId ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}
+        </select></label>
+      <div class="field"><span class="lbl">Slaves</span>
+        <div id="slave-list">${available.length ? available.map((i) => `
+          <label class="check"><input type="checkbox" name="slave" value="${i.id}" ${slaveIds.has(i.id) ? 'checked' : ''}> ${esc(i.name)}</label>`).join('')
+          : '<div class="dim small">No unassigned instances. Add instances first.</div>'}</div>
+      </div>
+    </div>
+    <div class="two">
+      <label class="field"><span>Sync mode</span>
+        <select name="sync_mode">
+          <option value="manual" ${c?.sync_mode !== 'auto' ? 'selected' : ''}>Manual (detect drift only)</option>
+          <option value="auto" ${c?.sync_mode === 'auto' ? 'selected' : ''}>Auto (heal drift automatically)</option>
+        </select></label>
+      <label class="field"><span>Check interval (minutes)</span><input type="number" name="sync_interval" min="1" max="1440" value="${c?.sync_interval ?? 15}"></label>
+    </div>
+    <fieldset><legend>Gravity (via Teleporter)</legend>
+      ${Object.entries(meta.gravityParts).map(([k, label]) => `
+        <label class="check"><input type="checkbox" name="g_${k}" ${scope.gravity[k] ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
+      <label class="check"><input type="checkbox" name="runGravity" ${scope.runGravity ? 'checked' : ''}>
+        <span>Rebuild gravity on slaves when adlists change<small>Downloads the lists so new adlists take effect immediately.</small></span></label>
+      <div class="hint">Groups are always included with any gravity table so group assignments stay consistent. Importing replaces the slave's tables.</div>
+    </fieldset>
+    <fieldset><legend>Configuration keys (via config API)</legend>
+      ${Object.entries(meta.configKeys).map(([k, label]) => `
+        <label class="check"><input type="checkbox" name="cfg" value="${esc(k)}" ${scope.config.includes(k) ? 'checked' : ''}>
+          <span>${esc(label)}<small class="mono">${esc(k)}</small></span></label>`).join('')}
+      <div class="hint">Only these keys are copied. Host-specific settings (interfaces, web password, DHCP) are never touched.</div>
+    </fieldset>
+    <fieldset><legend>Scheduled backups of the master</legend>
+      <div class="three">
+        <label class="field"><span>Schedule</span><select name="backup_schedule">${Object.entries(SCHEDULE_LABEL).map(([k, v]) => `<option value="${k}" ${(c?.backup_schedule || 'off') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="field"><span>At</span><select name="backup_hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${(c?.backup_hour ?? 3) === h ? 'selected' : ''}>${hourLabel(h)}</option>`).join('')}</select></label>
+        <label class="field"><span>Keep</span><input type="number" name="backup_keep" min="1" max="365" value="${c?.backup_keep ?? 8}"></label>
+      </div>
+      <div class="hint">A good restore point makes drift safe to fix: roll the master back, then sync.</div>
+    </fieldset>`;
+  openModal({
+    title: c ? `Edit cluster · ${c.name}` : 'New cluster',
+    body, wide: true, submitLabel: c ? 'Save' : 'Create',
+    onOpen: (form) => {
+      // A Pi-hole can't be master and slave at once
+      const sync = () => {
+        const m = form.master_id.value;
+        for (const cb of $$('input[name=slave]', form)) {
+          cb.disabled = cb.value === m;
+          if (cb.disabled) cb.checked = false;
+        }
+      };
+      form.master_id.addEventListener('change', sync);
+      sync();
+    },
+    onSubmit: async (form) => {
+      const fd = new FormData(form);
+      const data = {
+        name: fd.get('name'),
+        color: fd.get('color'),
+        master_id: fd.get('master_id') || null,
+        slave_ids: fd.getAll('slave').map(Number),
+        sync_mode: fd.get('sync_mode'),
+        sync_interval: Number(fd.get('sync_interval')),
+        backup_schedule: fd.get('backup_schedule'),
+        backup_hour: Number(fd.get('backup_hour')),
+        backup_keep: Number(fd.get('backup_keep')),
+        scope: {
+          gravity: Object.fromEntries(Object.keys(meta.gravityParts).map((k) => [k, fd.has(`g_${k}`)])),
+          config: fd.getAll('cfg'),
+          runGravity: fd.has('runGravity'),
+        },
+      };
+      await api(c ? 'PUT' : 'POST', c ? `/clusters/${c.id}` : '/clusters', data);
+      toast(c ? 'Cluster saved' : 'Cluster created', 'ok');
+      await loadData();
+      drawClusterCards();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ instances view
+async function renderInstances(root) {
+  root.innerHTML = `
+    <div class="page">
+      <div class="page-head">
+        <div><h1>Instances</h1><div class="subtitle">Pi-hole v6 servers managed by pi-warmer. Passwords are encrypted at rest.</div></div>
+        <button class="btn primary" data-act="new">+ Add instance</button>
+      </div>
+      <div class="panel"><table class="data">
+        <thead><tr><th>Name</th><th>Status</th><th>Cluster</th><th class="right">Rate</th><th class="right">Blocked</th><th>Version</th><th></th></tr></thead>
+        <tbody id="inst-body"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+    </div>`;
+  $('[data-act=new]', root).addEventListener('click', () => editInstance(null));
+  $('#inst-body', root).addEventListener('click', onInstanceAction);
+  await loadData();
+  drawInstances();
+}
+
+function drawInstances() {
+  const body = $('#inst-body');
+  if (!body) return;
+  if (!instanceCache.length) {
+    body.innerHTML = '<tr><td colspan="7" class="muted">No instances yet. Add your first Pi-hole to get started.</td></tr>';
+    return;
+  }
+  body.innerHTML = instanceCache.map((i) => {
+    const cl = clusterCache.find((c) => c.id === i.cluster_id);
+    return `<tr data-inst="${i.id}">
+      <td><div><b>${esc(i.name)}</b></div><div class="dim small mono">${esc(i.url)}</div></td>
+      <td class="st"></td>
+      <td>${cl ? `<span class="badge ${i.role === 'master' ? 'master' : 'info'} plain">${i.role === 'master' ? CROWN : ''}${esc(cl.name)} · ${esc(i.role)}</span>` : '<span class="dim">—</span>'}</td>
+      <td class="right mono rate"></td>
+      <td class="right mono blk"></td>
+      <td class="mono small ver"></td>
+      <td class="right"><div class="btn-row end">
+        <button class="btn sm ghost" data-act="backup">Back up</button>
+        <a class="btn sm ghost" href="#/backups/${i.id}">History</a>
+        <button class="btn sm ghost" data-act="edit">Edit</button>
+        <button class="btn sm ghost" data-act="delete">Delete</button></div></td>
+    </tr>`;
+  }).join('');
+  updateInstanceStatus();
+}
+
+function updateInstanceStatus() {
+  for (const tr of $$('#inst-body tr[data-inst]')) {
+    const d = S.snapshot?.instances.find((i) => i.id === Number(tr.dataset.inst));
+    if (!d) continue;
+    $('.st', tr).innerHTML = !d.enabled ? '<span class="badge muted">disabled</span>'
+      : d.online ? `<span class="badge ok">online</span> <span class="dim small">${d.latencyMs} ms</span>`
+      : `<span class="badge err">offline</span><div class="err-text">${esc(d.error || '')}</div>`;
+    $('.rate', tr).textContent = d.online ? `${fmtRate(d.qpm)} q/m` : '—';
+    $('.blk', tr).textContent = d.online ? pct(d.blockedPct) : '—';
+    $('.ver', tr).textContent = d.version?.core || '—';
+  }
+}
+
+async function onInstanceAction(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const id = Number(btn.closest('[data-inst]').dataset.inst);
+  const inst = instanceCache.find((i) => i.id === id);
+  try {
+    if (btn.dataset.act === 'edit') editInstance(inst);
+    if (btn.dataset.act === 'backup') await takeBackup(inst.id, btn);
+    if (btn.dataset.act === 'delete') {
+      if (await confirmModal('Delete instance', `Remove <b>${esc(inst.name)}</b> from pi-warmer? This does not change the Pi-hole itself, but its sync backups are deleted.`, 'Delete')) {
+        await api('DELETE', `/instances/${id}`);
+        await loadData();
+        drawInstances();
+        toast('Instance removed', 'ok');
+      }
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+function editInstance(inst) {
+  const body = `
+    <label class="field"><span>Name</span><input type="text" name="name" value="${esc(inst?.name || '')}" maxlength="64" placeholder="pihole-kitchen" required></label>
+    <label class="field"><span>URL</span><input type="text" name="url" value="${esc(inst?.url || '')}" placeholder="https://192.168.1.2" required>
+      <div class="hint">Base address of the Pi-hole web server (with or without /admin).</div></label>
+    <label class="field"><span>Password ${inst?.has_password ? '(leave blank to keep current)' : ''}</span>
+      <input type="password" name="password" autocomplete="new-password" placeholder="${inst?.has_password ? '••••••••' : 'web interface or app password'}">
+      <div class="hint">Use the web password, or an app password with <span class="mono">webserver.api.app_sudo</span> enabled (needed for Teleporter sync).</div></label>
+    ${inst?.has_password ? '<label class="check"><input type="checkbox" name="clear_password"> Remove stored password (Pi-hole has no password)</label>' : ''}
+    <label class="check"><input type="checkbox" name="verify_tls" ${inst?.verify_tls ? 'checked' : ''}>
+      <span>Verify TLS certificate<small>Leave off for Pi-hole's default self-signed certificate.</small></span></label>
+    <label class="check"><input type="checkbox" name="enabled" ${!inst || inst.enabled ? 'checked' : ''}> Enabled (poll and sync)</label>
+    <fieldset><legend>Cluster</legend>
+      <div class="two">
+        <label class="field"><span>Member of</span><select name="cluster_id">
+          <option value="">None (standalone)</option>
+          ${clusterCache.map((c) => `<option value="${c.id}" ${inst?.cluster_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select></label>
+        <label class="field"><span>Role</span><select name="role">
+          <option value="slave" ${inst?.role !== 'master' ? 'selected' : ''}>Slave: copies the master</option>
+          <option value="master" ${inst?.role === 'master' ? 'selected' : ''}>Master: source of truth</option>
+        </select></label>
+      </div>
+      <div class="hint" id="role-hint"></div>
+    </fieldset>
+    <div class="test-result" id="test-result"></div>`;
+  openModal({
+    title: inst ? `Edit · ${inst.name}` : 'Add Pi-hole instance',
+    body,
+    submitLabel: inst ? 'Save' : 'Add',
+    extraActions: '<button type="button" class="btn" data-act="test">Test connection</button>',
+    onOpen: (form) => {
+      const roleHint = () => {
+        const c = clusterCache.find((x) => x.id === Number(form.cluster_id.value));
+        form.role.disabled = !c;
+        const master = c?.members.find((m) => m.role === 'master' && m.id !== inst?.id);
+        $('#role-hint', form).innerHTML = !c ? 'Standalone instances are monitored but never synced.'
+          : form.role.value === 'master' && master ? `${CROWN} <b>${esc(master.name)}</b> is the current master and will become a slave. Slaves will then be synced <i>from this instance</i>.`
+          : form.role.value === 'slave' && !master ? `${esc(c.name)} has no master yet, so nothing will be synced to this instance until one is set.`
+          : form.role.value === 'slave' ? `Its lists and settings in the sync scope will be overwritten from <b>${esc(master.name)}</b> on the next sync.` : '';
+      };
+      form.cluster_id.addEventListener('change', roleHint);
+      form.role.addEventListener('change', roleHint);
+      roleHint();
+      const btn = $('[data-act=test]', form);
+      btn.addEventListener('click', async () => {
+        const out = $('#test-result', form);
+        out.innerHTML = '<span class="badge busy">testing</span>';
+        btn.disabled = true;
+        try {
+          const r = await api('POST', '/instances/test', {
+            id: inst?.id, url: form.url.value, password: form.password.value, verify_tls: form.verify_tls.checked,
+          });
+          out.innerHTML = r.ok
+            ? `<span class="badge ok">connected</span> Pi-hole ${esc(r.version)} · ${r.latencyMs} ms
+               ${r.teleporter.ok ? ' · <span class="badge ok plain">teleporter ok</span>' : `<div class="err-text">Teleporter unavailable: ${esc(r.teleporter.error)} - this instance cannot be synced.</div>`}`
+            : `<span class="badge err">failed</span> <span class="err-text">${esc(r.error)}</span>`;
+        } catch (err) {
+          out.innerHTML = `<span class="badge err">failed</span> <span class="err-text">${esc(err.message)}</span>`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+    onSubmit: async (form) => {
+      const data = {
+        name: form.name.value,
+        url: form.url.value,
+        password: form.password.value,
+        verify_tls: form.verify_tls.checked,
+        enabled: form.enabled.checked,
+        clear_password: form.clear_password?.checked || false,
+        cluster_id: form.cluster_id.value ? Number(form.cluster_id.value) : null,
+        role: form.role.value,
+      };
+      await api(inst ? 'PUT' : 'POST', inst ? `/instances/${inst.id}` : '/instances', data);
+      toast(inst ? 'Instance saved' : 'Instance added', 'ok');
+      await loadData();
+      drawInstances();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ backups view
+const KIND_INFO = {
+  scheduled: { label: 'scheduled', cls: 'info' },
+  manual: { label: 'manual', cls: 'ok' },
+  'pre-sync': { label: 'pre-sync', cls: 'muted' },
+  'master-export': { label: 'sync export', cls: 'muted' },
+  'pre-restore': { label: 'pre-restore', cls: 'warn' },
+};
+const SCHEDULE_LABEL = { off: 'Off', daily: 'Daily', weekly: 'Weekly', fortnightly: 'Fortnightly' };
+const hourLabel = (h) => `${String(h).padStart(2, '0')}:00`;
+const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`);
+function until(ts) {
+  if (!ts) return '—';
+  const s = Math.round((ts - Date.now()) / 1000);
+  if (s <= 60) return 'due now';
+  if (s < 3600) return `in ${Math.round(s / 60)}m`;
+  if (s < 86400) return `in ${Math.round(s / 3600)}h`;
+  return `in ${Math.round(s / 86400)}d`;
+}
+const contents = (sum) => (sum?.counts
+  ? [['adlist', sum.counts.adlists], ['domain', sum.counts.domains], ['client', sum.counts.clients], ['group', sum.counts.groups]]
+    .map(([w, n]) => `${n} ${w}${n === 1 ? '' : 's'}`).join(' · ')
+  : '<span class="dim">contents not recorded</span>');
+
+const B = { list: [], current: {}, filter: { instance: '', kinds: new Set(Object.keys(KIND_INFO)) } };
+
+async function renderBackups(root, arg) {
+  if (arg) B.filter.instance = String(Number(arg) || '');
+  root.innerHTML = `
+    <div class="page">
+      <div class="page-head">
+        <div><h1>Backups</h1><div class="subtitle">Teleporter snapshots of your Pi-holes. Restore one to roll back a bad change, then sync the cluster to fix drift everywhere.</div></div>
+        <div class="btn-row"><select id="bk-now-inst" class="sel-sm"></select><button class="btn primary" data-act="backup-now">Back up now</button></div>
+      </div>
+      <div class="panel">
+        <div class="pad-h"><h3>Master schedules</h3><div class="small dim">Each cluster's master can be backed up automatically. Scheduled backups are kept per cluster; manual and pinned ones are never removed automatically.</div></div>
+        <table class="data"><thead><tr><th>Cluster</th><th>Master</th><th>Schedule</th><th>At</th><th>Keep</th><th>Last</th><th>Next</th><th></th></tr></thead>
+        <tbody id="bk-sched"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody></table>
+      </div>
+      <div class="panel mt-l">
+        <div class="pad-h row-h"><h3>Snapshots</h3>
+          <div class="btn-row"><select id="bk-filter" class="sel-sm"></select>
+            <span class="kind-filters" id="bk-kinds"></span></div></div>
+        <table class="data"><thead><tr><th>When</th><th>Instance</th><th>Type</th><th>Contents</th><th>Note</th><th class="right">Size</th><th></th></tr></thead>
+        <tbody id="bk-body"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody></table>
+      </div>
+    </div>`;
+  root.addEventListener('click', onBackupAction);
+  root.addEventListener('change', (e) => {
+    if (e.target.id === 'bk-filter') { B.filter.instance = e.target.value; drawBackupList(); }
+    if (e.target.dataset.kind) {
+      if (e.target.checked) B.filter.kinds.add(e.target.dataset.kind);
+      else B.filter.kinds.delete(e.target.dataset.kind);
+      drawBackupList();
+    }
+  });
+  await loadBackups();
+}
+
+async function loadBackups() {
+  await loadData();
+  [B.list, B.current] = await Promise.all([api('GET', '/backups?limit=1000'), api('GET', '/backups/current').catch(() => ({}))]);
+  if (S.view !== 'backups') return;
+  const opts = instanceCache.map((i) => `<option value="${i.id}">${esc(i.name)}</option>`).join('');
+  $('#bk-now-inst').innerHTML = opts;
+  $('#bk-filter').innerHTML = `<option value="">All instances</option>${opts}`;
+  $('#bk-filter').value = B.filter.instance;
+  $('#bk-kinds').innerHTML = Object.entries(KIND_INFO).map(([k, v]) => `
+    <label class="chip"><input type="checkbox" data-kind="${k}" ${B.filter.kinds.has(k) ? 'checked' : ''}> ${esc(v.label)}</label>`).join('');
+  drawSchedules();
+  drawBackupList();
+}
+
+function drawSchedules() {
+  const body = $('#bk-sched');
+  if (!body) return;
+  body.innerHTML = clusterCache.map((c) => {
+    const master = c.members.find((m) => m.role === 'master');
+    return `<tr data-cluster="${c.id}">
+      <td><b>${esc(c.name)}</b></td>
+      <td>${master ? `${CROWN}${esc(master.name)}` : '<span class="dim">no master</span>'}</td>
+      <td><select name="backup_schedule" class="sel-sm">${Object.entries(SCHEDULE_LABEL).map(([k, v]) => `<option value="${k}" ${c.backup_schedule === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td><select name="backup_hour" class="sel-sm">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${c.backup_hour === h ? 'selected' : ''}>${hourLabel(h)}</option>`).join('')}</select></td>
+      <td><input type="number" name="backup_keep" min="1" max="365" value="${c.backup_keep}" class="num-sm"></td>
+      <td class="small">${c.last_backup_at ? ago(c.last_backup_at) : '<span class="dim">never</span>'}</td>
+      <td class="small">${c.backup_schedule === 'off' ? '<span class="dim">—</span>' : until(c.next_backup_at)}</td>
+      <td class="right"><div class="btn-row end"><button class="btn sm" data-act="save-sched">Save</button>
+        <button class="btn sm ghost" data-act="backup-inst" data-inst="${master?.id || ''}" ${master ? '' : 'disabled'}>Back up master</button></div></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8" class="muted">Create a cluster to schedule master backups. You can still back up any instance on demand.</td></tr>';
+}
+
+function drawBackupList() {
+  const body = $('#bk-body');
+  if (!body) return;
+  const rows = B.list.filter((b) => (!B.filter.instance || String(b.instance_id) === B.filter.instance) && B.filter.kinds.has(b.kind));
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="7" class="muted">No snapshots match. Use <b>Back up now</b> to take one.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map((b) => {
+    const k = KIND_INFO[b.kind] || { label: b.kind, cls: 'muted' };
+    const cur = B.current[b.instance_id];
+    const matches = b.summary?.hash && cur?.hash === b.summary.hash;
+    const cl = clusterCache.find((c) => c.id === b.cluster_id);
+    return `<tr data-backup="${b.id}">
+      <td class="small"><div>${when(b.created_at)}</div><div class="dim">${ago(b.created_at)}</div></td>
+      <td><div>${esc(b.instance_name)}</div>${cl ? `<div class="dim small">${esc(cl.name)}</div>` : ''}</td>
+      <td><span class="badge plain ${k.cls}">${esc(k.label)}</span>${b.pinned ? ' <span class="badge plain warn" title="Pinned: never removed automatically">📌</span>' : ''}</td>
+      <td class="small">${contents(b.summary)}${matches ? ' <span class="badge ok plain" title="This instance currently has exactly these lists, domains, clients and groups">= current</span>' : ''}</td>
+      <td class="small">${b.note ? esc(b.note) : '<span class="dim">—</span>'}</td>
+      <td class="right mono small">${kb(b.size)}</td>
+      <td class="right"><div class="btn-row end">
+        <button class="btn sm primary" data-act="restore">Restore</button>
+        <a class="btn sm" href="/api/backups/${b.id}/download" download title="Download Teleporter ZIP">⬇</a>
+        <button class="btn sm ghost" data-act="note" title="Edit note">✎</button>
+        <button class="btn sm ghost" data-act="pin">${b.pinned ? 'Unpin' : 'Pin'}</button>
+        <button class="btn sm ghost" data-act="delete-backup" ${b.pinned ? 'disabled title="Unpin first"' : ''}>✕</button>
+      </div></td></tr>`;
+  }).join('');
+}
+
+let backupsTimer = null;
+function refreshBackups() {
+  clearTimeout(backupsTimer);
+  backupsTimer = setTimeout(() => { if (S.view === 'backups') loadBackups(); }, 400);
+}
+
+async function takeBackup(instId, btn) {
+  const inst = instanceCache.find((i) => i.id === Number(instId));
+  if (!inst) return;
+  if (btn) btn.disabled = true;
+  try {
+    toast(`Backing up ${inst.name}…`);
+    await api('POST', `/instances/${inst.id}/backups`, {});
+    toast(`${inst.name} backed up`, 'ok');
+  } catch (err) {
+    toast(`Backup of ${inst.name} failed: ${err.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function onBackupAction(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const b = B.list.find((x) => x.id === Number(btn.closest('[data-backup]')?.dataset.backup));
+  try {
+    switch (btn.dataset.act) {
+      case 'backup-now':
+        await takeBackup($('#bk-now-inst').value, btn);
+        break;
+      case 'backup-inst':
+        await takeBackup(btn.dataset.inst, btn);
+        break;
+      case 'save-sched': {
+        const tr = btn.closest('[data-cluster]');
+        await api('PUT', `/clusters/${tr.dataset.cluster}`, {
+          backup_schedule: $('[name=backup_schedule]', tr).value,
+          backup_hour: Number($('[name=backup_hour]', tr).value),
+          backup_keep: Number($('[name=backup_keep]', tr).value),
+        });
+        toast('Backup schedule saved', 'ok');
+        await loadBackups();
+        break;
+      }
+      case 'restore':
+        restoreDialog(b);
+        break;
+      case 'pin':
+        await api('PATCH', `/backups/${b.id}`, { pinned: !b.pinned });
+        await loadBackups();
+        break;
+      case 'note':
+        openModal({
+          title: 'Backup note',
+          body: `<label class="field"><span>Note</span><input type="text" name="note" maxlength="200" value="${esc(b.note || '')}" placeholder="e.g. known good before VLAN change"></label>`,
+          onSubmit: async (form) => {
+            await api('PATCH', `/backups/${b.id}`, { note: form.note.value });
+            await loadBackups();
+          },
+        });
+        break;
+      case 'delete-backup':
+        if (await confirmModal('Delete backup', `Delete the ${esc(KIND_INFO[b.kind]?.label || b.kind)} backup of <b>${esc(b.instance_name)}</b> from ${when(b.created_at)}?`, 'Delete')) {
+          await api('DELETE', `/backups/${b.id}`);
+          await loadBackups();
+        }
+        break;
+      default:
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+function restoreDialog(b) {
+  const source = instanceCache.find((i) => i.id === b.instance_id);
+  openModal({
+    title: 'Restore backup',
+    submitLabel: 'Restore',
+    danger: true,
+    body: `
+      <div class="restore-src">
+        <div><b>${esc(b.instance_name)}</b> · ${when(b.created_at)} · <span class="badge plain ${KIND_INFO[b.kind]?.cls || 'muted'}">${esc(KIND_INFO[b.kind]?.label || b.kind)}</span></div>
+        <div class="small muted">${contents(b.summary)}</div>
+        ${b.note ? `<div class="small">“${esc(b.note)}”</div>` : ''}
+      </div>
+      <label class="field"><span>Restore onto</span>
+        <select name="target">${instanceCache.map((i) => `<option value="${i.id}" ${i.id === b.instance_id ? 'selected' : ''}>${esc(i.name)}${i.role === 'master' && i.cluster_id ? ' (master)' : ''}</option>`).join('')}</select></label>
+      <fieldset><legend>What to restore</legend>
+        <label class="check"><input type="radio" name="mode" value="gravity" checked>
+          <span>Lists &amp; clients<small>Groups, adlists, allow/deny domains and clients. Safe to restore onto any instance.</small></span></label>
+        <label class="check"><input type="radio" name="mode" value="full">
+          <span>Everything, including settings (pihole.toml)<small>Only onto the instance this backup came from: it includes that host's network settings and web password.</small></span></label>
+      </fieldset>
+      <label class="check"><input type="checkbox" name="run_gravity" checked>
+        <span>Rebuild gravity afterwards<small>Re-downloads adlists so the restored lists take effect straight away.</small></span></label>
+      <label class="check" id="sync-after-row"><input type="checkbox" name="sync_after" checked>
+        <span>Then sync the cluster<small>Push the restored master to its slaves, which also clears any drift.</small></span></label>
+      <p class="hint">A safety backup of the target is taken first, so a restore can itself be undone.</p>`,
+    onOpen: (form) => {
+      const update = () => {
+        const target = instanceCache.find((i) => i.id === Number(form.target.value));
+        const full = $('input[value=full]', form);
+        full.disabled = target?.id !== source?.id;
+        if (full.disabled && full.checked) $('input[value=gravity]', form).checked = true;
+        $('#sync-after-row', form).hidden = !(target?.cluster_id && target.role === 'master');
+      };
+      form.target.addEventListener('change', update);
+      update();
+    },
+    onSubmit: async (form) => {
+      const target = instanceCache.find((i) => i.id === Number(form.target.value));
+      await api('POST', `/backups/${b.id}/restore`, {
+        target_id: target.id,
+        mode: form.mode.value,
+        run_gravity: form.run_gravity.checked,
+        sync_after: !$('#sync-after-row', form).hidden && form.sync_after.checked,
+      });
+      toast(`Restoring ${target.name}… watch progress on the Network view`);
+    },
+  });
+}
+
+// ------------------------------------------------------------------ site editor
+function editSite(site, presetSubnets = [], presetCluster = null) {
+  const kinds = S.meta.siteKinds;
+  const kind = site?.kind || 'lan';
+  openModal({
+    title: site ? `Edit site · ${site.name}` : 'New site',
+    submitLabel: site ? 'Save' : 'Create',
+    body: `
+      <div class="two">
+        <label class="field"><span>Name</span><input type="text" name="name" maxlength="64" value="${esc(site?.name || '')}" placeholder="Home LAN" required></label>
+        <label class="field"><span>Type</span><select name="kind">${Object.entries(kinds).map(([k, v]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Cluster</span><select name="cluster_id"><option value="">— unassigned —</option>
+          ${clusterCache.map((c) => `<option value="${c.id}" ${(site ? site.cluster_id : presetCluster) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Colour</span><input type="color" name="color" value="${esc(site?.color || kinds[kind].color)}"></label>
+      </div>
+      <label class="field"><span>Networks (one subnet per line)</span>
+        <textarea name="subnets" rows="6" class="mono" placeholder="192.168.1.0/24&#10;fd00:1::/64">${esc([...(site?.subnets || []), ...presetSubnets].join('\n'))}</textarea>
+        <div class="hint">CIDR notation, IPv4 or IPv6. When subnets overlap across sites, the most specific one wins.</div></label>`,
+    onOpen: (form) => {
+      // Follow the type's colour until the user picks one themselves
+      let touched = !!site;
+      form.color.addEventListener('input', () => { touched = true; });
+      form.kind.addEventListener('change', () => { if (!touched) form.color.value = kinds[form.kind.value].color; });
+    },
+    onSubmit: async (form) => {
+      await api(site ? 'PUT' : 'POST', site ? `/sites/${site.id}` : '/sites', {
+        name: form.name.value,
+        kind: form.kind.value,
+        color: form.color.value,
+        cluster_id: form.cluster_id.value ? Number(form.cluster_id.value) : null,
+        subnets: form.subnets.value.split(/[\s,]+/).filter(Boolean),
+      });
+      toast(site ? 'Site saved' : 'Site created', 'ok');
+      await reloadClusters();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ sync log
+async function renderLog(root) {
+  const log = await api('GET', '/sync-log?limit=200');
+  if (S.view !== 'log') return;
+  const statusBadge = (s) => ({ ok: 'ok', 'in-sync': 'ok', partial: 'warn', error: 'err' }[s] || 'muted');
+  root.innerHTML = `
+    <div class="page">
+      <div class="page-head"><div><h1>Activity</h1><div class="subtitle">Syncs that changed something, restores, and scheduled backups.</div></div>
+        <button class="btn" data-act="refresh">Refresh</button></div>
+      <div class="panel"><table class="data">
+        <thead><tr><th>When</th><th>Cluster</th><th>Event</th><th>Result</th><th>Details</th></tr></thead>
+        <tbody>${log.length ? log.map((l) => `
+          <tr>
+            <td class="small"><div>${when(l.started_at)}</div><div class="dim">${l.finished_at ? `${((l.finished_at - l.started_at) / 1000).toFixed(1)}s` : ''}</div></td>
+            <td>${esc(l.cluster_name)}</td>
+            <td><span class="badge plain info">${esc(l.trigger)}</span></td>
+            <td><span class="badge ${statusBadge(l.status)}">${esc(l.status)}</span></td>
+            <td>${activityDetail(l, statusBadge)}</td>
+          </tr>`).join('') : '<tr><td colspan="5" class="muted">Nothing recorded yet.</td></tr>'}
+        </tbody></table></div>
+    </div>`;
+  $('[data-act=refresh]', root).addEventListener('click', () => renderLog(root));
+}
+
+function activityDetail(l, statusBadge) {
+  const d = l.detail;
+  if (d.restore) {
+    const r = d.restore;
+    return `<div>Restored <b>${esc(r.target)}</b> from ${esc(r.backupOf)}'s backup of ${when(r.backupAt)} (${r.mode === 'full' ? 'everything' : 'lists &amp; clients'})</div>
+      ${r.actions?.length ? `<div class="dim small">${r.actions.map(esc).join(' → ')}</div>` : ''}
+      ${r.error ? `<div class="err-text">${esc(r.error)}</div>` : ''}`;
+  }
+  if (d.backup) {
+    const b = d.backup;
+    return `<div>${esc(SCHEDULE_LABEL[b.schedule] || '')} backup of ${b.instance ? `<b>${esc(b.instance)}</b>` : 'master'}</div>
+      ${b.error ? `<div class="err-text">${esc(b.error)}</div>` : ''}`;
+  }
+  return `${d.error ? `<div class="err-text">${esc(d.error)}</div>` : ''}
+              <details><summary>${(l.detail.slaves || []).length} slave(s)${l.detail.master ? ` · master ${esc(l.detail.master.name)}` : ''}</summary>
+                <div class="log-detail">${(l.detail.slaves || []).map((s) => `
+                  <div><b>${esc(s.name)}</b> - <span class="badge plain ${statusBadge(s.status === 'synced' ? 'ok' : s.status === 'warning' ? 'partial' : s.status)}">${esc(s.status)}</span>
+                  ${s.diff?.length ? `<span class="dim">diff: ${esc(s.diff.map(partLabel).join(', '))}</span>` : ''}
+                  ${s.actions?.length ? `<div class="dim">${s.actions.map(esc).join(' → ')}</div>` : ''}
+                  ${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ''}</div>`).join('') || '<div class="dim">No slaves processed</div>'}
+                </div></details>`;
+}
+
+// ------------------------------------------------------------------ settings
+async function renderSettings(root) {
+  const settings = await api('GET', '/settings');
+  root.innerHTML = `
+    <div class="page">
+      <div class="page-head"><div><h1>Settings</h1></div></div>
+      <div class="grid">
+        <form class="panel pad" id="f-settings">
+          <h3>Monitoring</h3>
+          <label class="field"><span>Poll interval (seconds)</span><input type="number" name="poll_interval" min="2" max="300" value="${settings.poll_interval}"></label>
+          <label class="field"><span>Automatic safety backups kept per instance</span><input type="number" name="backup_retention" min="1" max="100" value="${settings.backup_retention}"></label>
+          <div class="form-error"></div>
+          <button class="btn primary" type="submit">Save</button>
+        </form>
+        <form class="panel pad" id="f-password">
+          <h3>Change password · ${esc(S.user.username)}</h3>
+          <label class="field"><span>Current password</span><input type="password" name="current" autocomplete="current-password"></label>
+          <label class="field"><span>New password</span><input type="password" name="next" autocomplete="new-password"></label>
+          <label class="field"><span>Confirm new password</span><input type="password" name="confirm" autocomplete="new-password"></label>
+          <div class="form-error"></div>
+          <button class="btn primary" type="submit">Update password</button>
+        </form>
+        <div class="panel pad">
+          <h3>About</h3>
+          <p class="muted small">pi-warmer keeps Pi-hole v6 resolvers in step. Each cluster has one authoritative master; drift on slaves is detected by
+          comparing groups, adlists, domains, clients and selected config keys, and is healed with Teleporter imports and the config API.
+          Every slave is backed up before it is changed.</p>
+          <button class="btn" data-act="wizard">Run setup wizard</button>
+        </div>
+      </div>
+    </div>`;
+  const bind = (sel, fn) => {
+    const f = $(sel, root);
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('.form-error', f).textContent = '';
+      try { await fn(f); } catch (err) { $('.form-error', f).textContent = err.message; }
+    });
+  };
+  $('[data-act=wizard]', root).addEventListener('click', startWizard);
+  bind('#f-settings', async (f) => {
+    await api('PUT', '/settings', { poll_interval: Number(f.poll_interval.value), backup_retention: Number(f.backup_retention.value) });
+    toast('Settings saved', 'ok');
+  });
+  bind('#f-password', async (f) => {
+    if (f.next.value !== f.confirm.value) throw new Error('New passwords do not match');
+    await api('POST', '/auth/password', { current: f.current.value, next: f.next.value });
+    f.reset();
+    toast('Password updated', 'ok');
+  });
+}
+
+// ------------------------------------------------------------------ boot
+let routed = false;
+async function boot() {
+  let st;
+  try {
+    st = await api('GET', '/auth/status');
+  } catch {
+    $('#app').innerHTML = '<div class="auth-wrap"><div class="panel pad">Cannot reach pi-warmer server. Retrying…</div></div>';
+    setTimeout(boot, 3000);
+    return;
+  }
+  if (!st.user) {
+    S.user = null;
+    renderAuth(st.setupRequired);
+    return;
+  }
+  S.user = st.user;
+  S.meta = await api('GET', '/meta');
+  renderShell();
+  startLive();
+  if (!routed) { window.addEventListener('hashchange', route); routed = true; }
+  route();
+  if (st.onboarding) startWizard();
+}
+
+function startWizard() {
+  if ($('.wizard')) return;
+  runWizard({ meta: S.meta, toast, onDone: () => route() });
+}
+
+window.addEventListener('pw:unauthorized', () => { if (S.user) { S.user = null; boot(); } });
+boot();

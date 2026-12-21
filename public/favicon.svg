@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- pi-warmer: a bakery pie warmer keeping a hex "berry" (a resolver) warm. Original artwork, single colour. -->
+  <rect width="64" height="64" rx="14" fill="#05070f"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <!-- heat haze -->
+    <g stroke-width="2">
+      <path d="M21 13.5c-2.2-2 2.2-3.6 0-6"/>
+      <path d="M32 13.5c-2.2-2 2.2-3.6 0-6"/>
+      <path d="M43 13.5c-2.2-2 2.2-3.6 0-6"/>
+    </g>
+    <!-- glass cabinet -->
+    <path d="M9 46V23q0-7 7-7h32q7 0 7 7v23" stroke-width="2.6"/>
+    <path d="M14 21q1.5-1.8 4-1.8" stroke-width="1.4" stroke-opacity="0.6"/>
+    <!-- control strip -->
+    <rect x="7" y="46" width="50" height="9.5" rx="2.6" stroke-width="2.2"/>
+    <circle cx="49.5" cy="50.75" r="2.1" stroke-width="1.2"/>
+  </g>
+  <!-- the berry: solid hexagon with a negative-space hole, two leaves -->
+  <path d="M32 27.6l7.2 4.15v8.3L32 44.2l-7.2-4.15v-8.3z" fill="#fff" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+  <circle cx="32" cy="35.9" r="3.2" fill="#05070f"/>
+  <path d="M31.4 25.6C29 24.9 26.4 22.6 26.2 19.4 29.3 19.6 31.2 22.2 31.4 25.6z" fill="#fff"/>
+  <path d="M32.6 25.6C33.6 22.8 36 20.4 39.5 20.6 38.7 23.8 35.8 25.8 32.6 25.6z" fill="#fff"/>
+  <!-- control strip details -->
+  <circle cx="14" cy="50.75" r="1.8" fill="#fff"/>
+  <rect x="20" y="49.9" width="20" height="1.7" rx="0.85" fill="#fff"/>
+</svg>
