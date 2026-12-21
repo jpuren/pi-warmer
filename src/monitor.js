@@ -17,6 +17,11 @@ let polling = false;
 const CLIENT_FETCH = 250; // top clients requested per Pi-hole (attributed to subnets)
 const MAX_SOURCE_NODES = 18; // subnet nodes drawn; the rest are merged per site
 const MAX_UPSTREAM_NODES = 10;
+// Pi-hole reports upstreams from a rolling 24h table, so an upstream that has gone
+// quiet would stay listed for a day. Hide one that has carried under this rate for this long.
+const UPSTREAM_IDLE_RATE = 0.5; // queries/min
+const UPSTREAM_IDLE_MS = 3 * 60 * 1000;
+const upstreamActive = new Map(); // key -> last time its rate was at or above UPSTREAM_IDLE_RATE
 
 
 // "Refusing queries": FTL answers REFUSED when it is overloaded (too many concurrent
@@ -370,7 +375,10 @@ function buildSnapshot() {
       node.links[i.id] = (node.links[i.id] || 0) + u.rate;
     }
   }
-  const upNodes = [...upMap.values()];
+  const nowMs = Date.now();
+  for (const node of upMap.values()) if (node.rate >= UPSTREAM_IDLE_RATE) upstreamActive.set(node.id, nowMs);
+  for (const [k, at] of upstreamActive) if (nowMs - at > UPSTREAM_IDLE_MS && !upMap.has(k)) upstreamActive.delete(k);
+  const upNodes = [...upMap.values()].filter((u) => nowMs - (upstreamActive.get(u.id) ?? 0) <= UPSTREAM_IDLE_MS);
   const real = upNodes.filter((u) => u.kind === 'upstream').sort((a, b) => b.rate - a.rate).slice(0, MAX_UPSTREAM_NODES);
   const upstreamsOut = [...real, ...upNodes.filter((u) => u.kind === 'cache'), ...upNodes.filter((u) => u.kind === 'blocked')];
 
