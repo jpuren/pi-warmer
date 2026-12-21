@@ -174,6 +174,7 @@ pi-warmer can't install updates, because the Pi-hole API has no update action. R
 
 The network view draws traffic as site, then subnet, then Pi-hole, then upstream. Thicker, brighter lines mean more traffic.
 
+- **Nodes.** Each Pi-hole is a server icon. The top light shows overall health (green, amber for a warning, red for down or refusing queries) and the bottom light shows whether it answers DNS. A master has a crown. A slave has a down-arrow badge colored by its sync state: green in sync, amber drift, red error. An offline Pi-hole is crossed out.
 - **Sites.** Each cluster lists the sites it serves and their subnets. pi-warmer matches each client to the most specific subnet that contains it. Clients that match no subnet are grouped by /24 (IPv4) or /64 (IPv6) under **Unmapped**, where you can assign them to a site.
 - **Client data.** pi-warmer uses each Pi-hole's top 250 clients. Other traffic shows as **Unattributed**.
 - **Limits.** The view shows the 18 busiest subnets and folds the rest into a "+N more subnets" node for each site.
@@ -216,4 +217,4 @@ mock/mock-pihole.js  Fake Pi-holes for development
 
 ## Trademarks
 
-The Pi-hole name and logo are trademarks of Pi-hole LLC. pi-warmer is not affiliated with or endorsed by Pi-hole. The Pi-hole icon appears in the network view only to label Pi-hole servers.
+The Pi-hole name and logo are trademarks of Pi-hole LLC. pi-warmer is not affiliated with or endorsed by Pi-hole, and does not use the Pi-hole logo.

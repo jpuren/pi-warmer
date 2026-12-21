@@ -63,26 +63,6 @@ function glow(ctx, c, x, y, r, alpha = 1, core = false) {
   ctx.globalAlpha = prev;
 }
 
-// Pi-hole logo, tinted per colour on demand.
-const logo = new Image();
-logo.src = '/img/pihole.png';
-const tinted = new Map();
-function logoSprite(c) {
-  if (!logo.complete || !logo.naturalWidth) return null;
-  const key = String(c);
-  let s = tinted.get(key);
-  if (s) return s;
-  s = document.createElement('canvas');
-  s.width = s.height = 128;
-  const g = s.getContext('2d');
-  g.drawImage(logo, 0, 0, 128, 128);
-  g.globalCompositeOperation = 'source-in';
-  g.fillStyle = rgba(c, 1);
-  g.fillRect(0, 0, 128, 128);
-  tinted.set(key, s);
-  return s;
-}
-
 const GOLD = [255, 205, 70];
 function crown(ctx, x, y, s, tilt = 0) {
   ctx.save();
@@ -114,6 +94,53 @@ function bez(p0, p1, p2, p3, t) {
   const u = 1 - t;
   const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
   return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
+}
+
+// A small server (two rack units) drawn on the canvas. The top LED shows overall
+// health and the bottom one whether the Pi-hole answers DNS.
+function serverGlyph(ctx, x, y, s, { body, top, bottom }) {
+  const w = s * 1.15, h = s * 0.4, gap = s * 0.14;
+  ctx.lineJoin = 'round';
+  [y - h - gap / 2, y + gap / 2].forEach((uy, k) => {
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, uy, w, h, s * 0.09);
+    ctx.fillStyle = 'rgba(10,20,40,0.92)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, s * 0.09);
+    ctx.strokeStyle = rgba(body, 0.95);
+    ctx.stroke();
+    const led = k === 0 ? top : bottom;
+    const lx = x - w / 2 + s * 0.2, ly = uy + h / 2;
+    glow(ctx, led, lx, ly, s * 0.3, 0.75);
+    ctx.fillStyle = rgba(led, 1);
+    ctx.beginPath(); ctx.arc(lx, ly, s * 0.075, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = rgba(body, 0.5);
+    ctx.lineWidth = Math.max(1, s * 0.06);
+    for (let i = 0; i < 3; i++) {
+      const vx = x + w * 0.02 + i * s * 0.17;
+      ctx.beginPath(); ctx.moveTo(vx, uy + h * 0.28); ctx.lineTo(vx, uy + h * 0.72); ctx.stroke();
+    }
+  });
+}
+
+// Badge for a slave: an arrow pointing down, "this one follows its master".
+// The ring colour is its sync state.
+function slaveBadge(ctx, x, y, r, c) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(6,12,26,0.96)';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, r * 0.22);
+  ctx.strokeStyle = rgba(c, 1);
+  ctx.stroke();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.2, r * 0.24);
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 0.5); ctx.lineTo(x, y + r * 0.45);
+  ctx.moveTo(x - r * 0.38, y + r * 0.08); ctx.lineTo(x, y + r * 0.48); ctx.lineTo(x + r * 0.38, y + r * 0.08);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
 }
 
 function hexPath(ctx, x, y, r) {
@@ -880,19 +907,19 @@ export class Topology {
       ctx.stroke();
     }
 
-    // Pi-hole logo (tinted) in the middle; falls back to text until the image loads
-    const sprite = logoSprite(d.online ? C.white : C.red);
-    const ls = r * 1.3;
-    if (sprite) {
-      glow(ctx, col, n.x, n.y + 2, ls * 0.55, 0.5);
-      ctx.drawImage(sprite, n.x - ls / 2, n.y - ls / 2, ls, ls);
-    } else {
-      ctx.fillStyle = d.online ? '#eafcff' : rgba(C.red, 1);
-      ctx.font = `700 ${Math.round(r * 0.6)}px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(d.online ? 'π' : '!', n.x, n.y + 1);
-      ctx.textBaseline = 'alphabetic';
+    // Server glyph in the middle; its LEDs show health (top) and whether DNS answers (bottom).
+    const dr = n.cluster?.drift?.[d.id];
+    const down = !d.online || !!d.refusing;
+    const warn = !down && (d.dns?.ok === false || d.dns?.upstream?.ok === false || !!d.throttled || d.blocking === 'disabled' || !!dr?.error || !!dr?.parts?.length);
+    const dnsLed = !d.online ? C.grey : !d.dns ? C.grey : !d.dns.ok ? C.red : d.dns.upstream?.ok === false ? C.amber : C.lime;
+    const gs = r * 1.05;
+    serverGlyph(ctx, n.x, n.y + 1, gs, { body: down ? C.red : C.white, top: down ? C.red : warn ? C.amber : C.lime, bottom: dnsLed });
+    if (!d.online) {
+      ctx.strokeStyle = rgba(C.red, 0.95);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(n.x - gs * 0.7, n.y + gs * 0.55); ctx.lineTo(n.x + gs * 0.7, n.y - gs * 0.55);
+      ctx.stroke();
     }
 
     const isMaster = d.role === 'master';
@@ -900,6 +927,10 @@ export class Topology {
       // crown perched on the top-right corner of the hexagon
       glow(ctx, GOLD, n.x + r * 0.78, n.y - r * 0.92, r * 0.75, 0.55);
       crown(ctx, n.x + r * 0.78, n.y - r * 0.92, Math.max(5, r * 0.34), 0.35);
+    } else if (d.role === 'slave') {
+      // slaves wear a "follows the master" badge, ringed in their sync state
+      const sc = dr?.error ? C.red : dr?.parts?.length ? C.amber : dr ? C.lime : C.grey;
+      slaveBadge(ctx, n.x + r * 0.78, n.y - r * 0.92, Math.max(5, r * 0.32), sc);
     }
 
     // label plate
