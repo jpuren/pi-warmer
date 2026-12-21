@@ -1382,7 +1382,7 @@ function drawBackupList() {
       <td class="small">${b.note ? `${esc(b.note)} <button class="link-btn" data-act="note">Edit</button>` : '<button class="link-btn" data-act="note">Add note</button>'}</td>
       <td class="right mono small nw">${kb(b.size)}</td>
       <td class="right"><div class="btn-row end">
-        <button class="btn sm" data-act="restore">Restore</button>
+        <button class="btn sm" data-act="restore">Restore…</button>
         <a class="btn sm ghost" href="/api/backups/${b.id}/download" download title="Download the Teleporter ZIP file">Download</a>
         <button class="btn sm ghost" data-act="pin">${b.pinned ? 'Unpin' : 'Pin'}</button>
         <button class="btn sm ghost" data-act="delete-backup" ${b.pinned ? 'disabled title="Unpin this backup to delete it"' : ''}>Delete</button>
