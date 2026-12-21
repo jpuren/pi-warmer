@@ -21,6 +21,7 @@ const MAX_UPSTREAM_NODES = 10;
 // quiet would stay listed for a day. Hide one that has carried under this rate for this long.
 const UPSTREAM_IDLE_RATE = 0.5; // queries/min
 const UPSTREAM_IDLE_MS = 3 * 60 * 1000;
+const CLIENT_IDLE_MS = 3 * 60 * 1000; // hide a client whose query count hasn't grown for this long
 const upstreamActive = new Map(); // key -> last time its rate was at or above UPSTREAM_IDLE_RATE
 
 
@@ -208,12 +209,28 @@ async function pollOne(inst) {
     // Flows: distribute the live rate according to each client's / upstream's
     // share of the 24h counts. Stable, always positive, and responsive.
     const topTotal = Math.max(1, Number(top?.total_queries) || total);
-    s.clients = (top?.clients || []).map((cl) => ({
-      key: cl.ip,
-      ip: cl.ip,
-      name: cl.name || '',
-      rate: (s.qpm * (Number(cl.count) || 0)) / topTotal,
-    }));
+    // Counts are a rolling 24h table, so a client that has gone quiet stays in it.
+    // Track when each client's count last grew and hide ones idle for CLIENT_IDLE_MS.
+    const nowT = Date.now();
+    const prevCounts = s.clientCounts || new Map();
+    const lastActive = s.clientActive || new Map();
+    const counts = new Map();
+    for (const cl of top?.clients || []) {
+      const n = Number(cl.count) || 0;
+      counts.set(cl.ip, n);
+      if (!prevCounts.has(cl.ip) ? !s.clientCounts : n > prevCounts.get(cl.ip)) lastActive.set(cl.ip, nowT);
+    }
+    for (const [ip, at] of lastActive) if (nowT - at > CLIENT_IDLE_MS && !counts.has(ip)) lastActive.delete(ip);
+    s.clientCounts = counts;
+    s.clientActive = lastActive;
+    s.clients = (top?.clients || [])
+      .filter((cl) => nowT - (lastActive.get(cl.ip) ?? 0) <= CLIENT_IDLE_MS)
+      .map((cl) => ({
+        key: cl.ip,
+        ip: cl.ip,
+        name: cl.name || '',
+        rate: (s.qpm * (Number(cl.count) || 0)) / topTotal,
+      }));
     await trackRateLimits(s, c, Date.now());
     await classifyRefusals(s, c, inst, Date.now());
     const upTotal = Math.max(1, Number(upstreams?.total_queries) || total);
@@ -246,6 +263,8 @@ async function pollOne(inst) {
     s.refused = null;
     s.qpm = 0;
     s.clients = [];
+    s.clientCounts = null;
+    s.clientActive = null;
     s.upstreams = [];
   }
   state.set(inst.id, s);
