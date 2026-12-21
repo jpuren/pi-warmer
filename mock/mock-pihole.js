@@ -7,11 +7,13 @@
 // JSON payload behind a ZIP magic header - only this mock understands it.
 import http from 'node:http';
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 
 const COUNT = Number(process.env.MOCK_COUNT || 5);
 const BASE_PORT = Number(process.env.MOCK_PORT || 8081);
 const PASSWORD = process.env.MOCK_PASSWORD ?? 'mock';
 const MUTATE = process.env.MOCK_MUTATE !== '0';
+const DNS_PORT = Number(process.env.MOCK_DNS_PORT || 5301); // node i answers DNS on DNS_PORT + i
 
 const CLIENTS = [
   // home LAN
@@ -33,6 +35,17 @@ const CLIENTS = [
   // IPv6 + loopback
   ['fd00:1::a1', 'desktop-jarvis-v6'], ['fd00:1::b2', 'laptop-nova-v6'], ['127.0.0.1', 'localhost'],
 ];
+// [domain, weight]. Queries are split across these in proportion to weight.
+const DOMAINS = [
+  ['www.google.com', 9], ['connectivitycheck.gstatic.com', 7], ['api.github.com', 5], ['time.cloudflare.com', 4], ['gateway.icloud.com', 4],
+  ['netflix.com', 3.5], ['nas.lan', 3], ['mqtt.home.lan', 2.5], ['update.microsoft.com', 2.5], ['cdn.jsdelivr.net', 2], ['ha.lan', 2], ['open.spotify.com', 1.8],
+];
+const BLOCKED_DOMAINS = [
+  ['googleads.g.doubleclick.net', 8], ['graph.facebook.com', 5], ['telemetry.vendor.io', 4.5], ['app-measurement.com', 4], ['metrics.icloud.com', 3.5],
+  ['ads.example.com', 3], ['analytics.tiktok.com', 2.5], ['sentry.io', 2], ['tracker.smart-tv.example', 1.8],
+];
+const QUERY_TYPES = { A: 0.52, AAAA: 0.26, HTTPS: 0.1, PTR: 0.05, SRV: 0.03, TXT: 0.02, MX: 0.01, NS: 0.01 };
+
 const UPSTREAMS = [['1.1.1.1', 'one.one.one.one'], ['9.9.9.9', 'dns9.quad9.net'], ['8.8.8.8', 'dns.google'], ['208.67.222.222', 'resolver1.opendns.com']];
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -109,6 +122,17 @@ function makeNode(i) {
 }
 
 function advance(n, seconds) {
+  n.refused ??= 0;
+  if (n.refuseMode) {
+    // A flood: far more queries than normal, nearly all refused.
+    const flood = n.base * 40 * seconds;
+    n.total += flood; n.refused += flood * 0.9; n.forwarded += flood * 0.1;
+  }
+  if (n.throttleMode) {
+    // One client hammering the Pi-hole and getting rate limited (REFUSED); everyone else is fine.
+    const flood = 8 * seconds;
+    n.total += flood; n.refused += flood;
+  }
   const q = n.qps * seconds;
   const blocked = q * n.blockedRatio;
   const cached = q * n.cacheRatio;
@@ -163,6 +187,16 @@ function makeServer(n, port) {
     const body = await readBody(req);
     await new Promise((r) => setTimeout(r, rand(5, 40)));
 
+    // Chaos controls (no auth): /__refuse/on|off simulates a flood (REFUSED replies), /__dns/on|off silences DNS only.
+    const chaos = /^\/__(refuse|dns|throttle)\/(on|off)$/.exec(p);
+    if (chaos) {
+      if (chaos[1] === 'refuse') n.refuseMode = chaos[2] === 'on';
+      else if (chaos[1] === 'throttle') n.throttleMode = chaos[2] === 'on';
+      else n.dnsOff = chaos[2] === 'off';
+      console.log(`[${n.name}] ${chaos[1]} ${chaos[2]}`);
+      return send(res, 200, { ok: true, refuseMode: !!n.refuseMode, dnsOff: !!n.dnsOff });
+    }
+
     if (Date.now() < n.downUntil) return send(res, 503, { error: { message: 'FTL restarting' } });
 
     if (p === '/api/auth' && req.method === 'POST') {
@@ -190,7 +224,7 @@ function makeServer(n, port) {
           queries: {
             total: Math.round(n.total), blocked: Math.round(n.blocked), percent_blocked: (n.blocked / n.total) * 100,
             unique_domains: Math.round(n.total / 37), forwarded: Math.round(n.forwarded), cached: Math.round(n.cached),
-            frequency: n.qps, types: {}, status: {}, replies: {},
+            frequency: n.qps, types: {}, status: {}, replies: { REFUSED: Math.round(n.refused || 0), IP: Math.round(n.total - (n.refused || 0)) },
           },
           clients: { active: n.clientIdx.length, total: n.clientIdx.length + 3 },
           gravity: { domains_being_blocked: 120000 + g.lists.length * 81234, last_update: Math.round(n.gravityUpdated) },
@@ -205,9 +239,32 @@ function makeServer(n, port) {
         });
       case 'GET /api/stats/top_clients': {
         const count = Number(url.searchParams.get('count')) || 10;
+        const blockedOnly = url.searchParams.get('blocked') === 'true';
         const list = [...n.clientCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, count)
-          .map(([k, c]) => ({ ip: CLIENTS[k][0], name: CLIENTS[k][1], count: Math.round(c) }));
+          .map(([k, c]) => ({ ip: CLIENTS[k][0], name: CLIENTS[k][1], count: Math.round(blockedOnly ? c * n.blockedRatio * (0.5 + ((k * 13) % 10) / 10) : c) }))
+          .sort((a, b) => b.count - a.count);
         return send(res, 200, { clients: list, total_queries: Math.round(n.total), blocked_queries: Math.round(n.blocked), took: 0.002 });
+      }
+      case 'GET /api/stats/top_domains': {
+        const count = Number(url.searchParams.get('count')) || 10;
+        const blocked = url.searchParams.get('blocked') === 'true';
+        const src = blocked ? BLOCKED_DOMAINS : DOMAINS;
+        const base = blocked ? n.blocked : n.total - n.blocked;
+        const wsum = src.reduce((a, [, w]) => a + w, 0);
+        const list = src.map(([domain, w], k) => ({ domain, count: Math.round((base * w * (0.6 + 0.8 * ((k * 7 + nodes.indexOf(n) * 3) % 5) / 4)) / wsum / 1.6) }))
+          .sort((a, b) => b.count - a.count).slice(0, count);
+        return send(res, 200, { domains: list, total_queries: Math.round(n.total), blocked_queries: Math.round(n.blocked), took: 0.002 });
+      }
+      case 'GET /api/stats/query_types':
+        return send(res, 200, { types: Object.fromEntries(Object.entries(QUERY_TYPES).map(([t, w]) => [t, Math.round(n.total * w)])), took: 0.001 });
+      case 'GET /api/queries': {
+        if (url.searchParams.get('reply') !== 'REFUSED') return send(res, 200, { queries: [], cursor: 0, recordsTotal: 0, took: 0.001 });
+        const len = Math.min(200, Number(url.searchParams.get('length')) || 100);
+        const mk = (ip, name) => ({ time: now(), type: 'A', domain: 'flood.example.net', client: { ip, name }, reply: { type: 'REFUSED', time: 1 }, status: 'UNKNOWN' });
+        const out = [];
+        if (n.throttleMode) for (let k = 0; k < len; k++) out.push(mk('192.168.1.50', 'xbox'));
+        if (n.refuseMode) for (let k = 0; k < len; k++) { const [ip, name] = CLIENTS[k % 6]; out.push(mk(ip, name)); }
+        return send(res, 200, { queries: out.slice(0, len), cursor: 0, recordsTotal: out.length, took: 0.002 });
       }
       case 'GET /api/dns/blocking':
         return send(res, 200, { blocking: 'enabled', timer: null, took: 0.001 });
@@ -254,8 +311,46 @@ function makeServer(n, port) {
   }).listen(port, () => console.log(`mock ${n.name} -> http://localhost:${port}  (password: ${PASSWORD || '<none>'})`));
 }
 
+// Minimal UDP DNS responder so pi-warmer's DNS probes have something to ask.
+// Answers every A query with 192.0.2.53, except names starting "pw-" (the
+// uncacheable upstream probe) which get NXDOMAIN. Silent while the node is "down".
+function makeDns(n, port) {
+  const sock = dgram.createSocket('udp4');
+  sock.on('message', (msg, rinfo) => {
+    if (Date.now() < n.downUntil || n.dnsOff) return;
+    if (msg.length < 17) return;
+    let off = 12;
+    while (off < msg.length && msg[off] !== 0) off += msg[off] + 1;
+    const qEnd = off + 5; // root label + QTYPE + QCLASS
+    const question = msg.subarray(12, qEnd);
+    const name = (() => { const parts = []; let o = 12; while (msg[o]) { parts.push(msg.subarray(o + 1, o + 1 + msg[o]).toString()); o += msg[o] + 1; } return parts.join('.'); })();
+    const nx = name.startsWith('pw-') || n.refuseMode;
+    const header = Buffer.from(msg.subarray(0, 12));
+    header[2] = 0x81 | (msg[2] & 0x01 ? 0x00 : 0); // QR=1, RD copied below
+    header[2] = 0x80 | (msg[2] & 0x01);
+    header[3] = 0x80 | (n.refuseMode ? 5 : nx ? 3 : 0); // RA, RCODE (5 = REFUSED)
+    header.writeUInt16BE(1, 4); // QDCOUNT
+    header.writeUInt16BE(nx ? 0 : 1, 6); // ANCOUNT
+    header.writeUInt16BE(0, 8); header.writeUInt16BE(0, 10);
+    const parts = [header, question];
+    if (!nx) {
+      const ans = Buffer.alloc(16);
+      ans.writeUInt16BE(0xc00c, 0); ans.writeUInt16BE(1, 2); ans.writeUInt16BE(1, 4); ans.writeUInt32BE(60, 6); ans.writeUInt16BE(4, 10);
+      Buffer.from([192, 0, 2, 53]).copy(ans, 12);
+      parts.push(ans);
+    }
+    setTimeout(() => sock.send(Buffer.concat(parts), rinfo.port, rinfo.address), nx ? rand(15, 60) : rand(1, 6));
+  });
+  sock.on('error', (e) => console.error(`[${n.name}] dns: ${e.message}`));
+  sock.bind(port, () => console.log(`mock ${n.name} dns -> udp ${port}`));
+}
+
 const nodes = Array.from({ length: COUNT }, (_, i) => makeNode(i));
 nodes.forEach((n, i) => makeServer(n, BASE_PORT + i));
+nodes.forEach((n, i) => makeDns(n, DNS_PORT + i));
+
+// Poor man's chaos controls for demoing alerts:  curl localhost:<http-port>/__dns/off|on
+
 
 // Traffic simulation: random walk with occasional bursts.
 setInterval(() => {

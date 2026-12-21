@@ -4,10 +4,11 @@ import { Instances, Clusters, Sites } from '../src/store.js';
 
 const base = Number(process.env.MOCK_PORT || 8081);
 const password = process.env.MOCK_PASSWORD ?? 'mock';
+const dnsBase = Number(process.env.MOCK_DNS_PORT || 5301); // mock node i answers DNS on dnsBase + i
 
 if (!Instances.list().length) {
   const names = ['core-alpha', 'core-beta', 'core-gamma', 'lab-delta', 'lab-epsilon'];
-  const ids = names.map((name, i) => Instances.create({ name, url: `http://localhost:${base + i}`, password }).id);
+  const ids = names.map((name, i) => Instances.create({ name, url: `http://localhost:${base + i}`, password, dns_host: '127.0.0.1', dns_port: dnsBase + i }).id);
   Clusters.save(null, {
     name: 'Home Core', color: '#00f0ff', sync_mode: 'manual', sync_interval: 5,
     master_id: ids[0], slave_ids: [ids[1], ids[2]],
