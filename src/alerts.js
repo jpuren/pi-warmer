@@ -22,7 +22,7 @@ export const RULES = {
   client_refused: { label: 'Client rate-limited', hint: 'One or a few devices are being REFUSED (rate limiting) while the Pi-hole still answers everyone else. Usually a misbehaving device or a query flood from one client.', severity: 'warning', delay: 0, enabled: true },
   dns_down: { label: 'DNS not answering', hint: "The API is up but the Pi-hole doesn't answer DNS queries. Needs DNS checks turned on in Settings.", severity: 'critical', delay: 2, enabled: true },
   dns_upstream: { label: 'Upstream resolution failing', hint: "Answers cached names but can't resolve new ones, so its upstream DNS servers are probably failing.", severity: 'warning', delay: 5, enabled: true },
-  sync_error: { label: 'Sync problem', hint: "A sync failed, or a cluster can't reach its primary.", severity: 'warning', delay: 2, enabled: true },
+  sync_error: { label: 'Sync problem', hint: "A replica (or a paired primary) couldn't be synced, or its primary couldn't be read. Clusters with nothing to sync never raise it.", severity: 'warning', delay: 2, enabled: true },
   drift: { label: 'Cluster drift', hint: "A replica differs from its primary and hasn't been synced, either because the cluster syncs manually or because automatic sync is failing.", severity: 'warning', delay: 15, enabled: true },
   backup_overdue: { label: 'Backup overdue', hint: "A scheduled backup of a cluster's primary didn't finish on time.", severity: 'warning', delay: 0, enabled: true },
   mixed_versions: { label: 'Mixed versions in a cluster', hint: 'Cluster members run different Pi-hole releases.', severity: 'warning', delay: 30, enabled: true },

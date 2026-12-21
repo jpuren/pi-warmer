@@ -193,7 +193,7 @@ A problem must last for the rule's delay before an alert opens, and must be gone
 | DNS not answering | critical | The API works, but the DNS probe gets no answer. |
 | Client rate-limited | warning | A few clients get REFUSED while the Pi-hole answers others. |
 | Upstream resolution failing | warning | Cached names resolve, but new lookups fail. |
-| Sync problem | warning | A sync failed, or a cluster can't reach its primary. |
+| Sync problem | warning | A replica (or a paired primary) couldn't be synced, or its primary couldn't be read. Clusters with nothing to sync never raise it. |
 | Cluster drift | warning | A replica, or a paired primary, differs from its source. |
 | Backup failed | warning | A cluster's latest scheduled backup failed. It clears when the next one succeeds. pi-warmer tries again every 30 minutes. |
 | Backup overdue | warning | A scheduled backup didn't succeed within 6 hours of when it was due. |
@@ -244,7 +244,7 @@ pi-warmer can't install updates, because the Pi-hole API has no update action. R
 The network view draws traffic as site, then subnet, then Pi-hole, then upstream. Thicker, brighter lines mean more traffic.
 
 - **Nodes.** Each Pi-hole is a server icon inside a hexagon. See [Pi-hole icons](#pi-hole-icons).
-- **Sites.** Each cluster lists the sites it serves and their subnets. pi-warmer matches each client to the most specific subnet that contains it. Clients that match no subnet are grouped by /24 (IPv4) or /64 (IPv6) under **Unmapped**, where you can assign them to a site.
+- **Sites.** Each cluster lists the sites it serves and their subnets. pi-warmer matches each client to the most specific subnet that contains it. Clients that match no subnet are grouped by /24 (IPv4) or /64 (IPv6) under **Unmapped**, where you can assign them to a site. A subnet belongs to one site, and which cluster a site is listed under does not affect matching. When you delete a cluster you can move its sites to another cluster, for example when migrating to new Pi-holes. Otherwise they stay in pi-warmer, outside any cluster.
 - **Client data.** pi-warmer uses each Pi-hole's top 250 clients. Other traffic shows as **Unattributed**.
 - **Limits.** The view shows the 18 busiest subnets and folds the rest into a "+N more subnets" node for each site.
 - **Connection loss.** If updates stop for three poll intervals (at least 15 seconds), a banner appears, the data turns gray, and the page reconnects on its own.

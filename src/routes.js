@@ -291,9 +291,10 @@ export function buildRouter() {
     return c;
   });
 
-  r.on('DELETE', '/api/clusters/:id', ({ params }) => {
+  r.on('DELETE', '/api/clusters/:id', ({ params, query }) => {
     const id = idParam(params.id);
-    Clusters.remove(id);
+    const to = query.get('move_sites_to');
+    Clusters.remove(id, { moveSitesTo: to ? idParam(to) : null });
     forgetCluster(id);
     refreshSnapshot();
     return { ok: true };

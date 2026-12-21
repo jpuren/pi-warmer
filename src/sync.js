@@ -178,8 +178,18 @@ export async function checkDrift(clusterId) {
     emitStatus(clusterId);
     return publicStatus(clusterId);
   }
+  const pair = loadPair(cluster);
+  if (!pair && !slaves.length) {
+    // Nothing copies to or from this primary, so there is nothing that can drift
+    // and nothing to report: an unreachable primary is the node-down alert's job.
+    st.drift = {};
+    st.pair = null;
+    st.error = null;
+    st.checkedAt = Date.now();
+    emitStatus(clusterId);
+    return publicStatus(clusterId);
+  }
   try {
-    const pair = loadPair(cluster);
     if (!pair) {
       st.pair = null;
     } else if (!pair.master) {
@@ -301,7 +311,8 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
     const loaded = loadCluster(clusterId);
     cluster = loaded.cluster;
     const { master, slaves } = loaded;
-    if (!master) throw new Error('This cluster has no primary');
+    // Same wording as checkDrift, so alerts treat both alike.
+    if (!master) throw new Error('No primary assigned');
     const pair = loadPair(cluster);
     // A master on its own (no slaves, no pairing) is a valid cluster: nothing to do.
     detail.master = { id: master.id, name: master.name };

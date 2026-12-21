@@ -871,13 +871,29 @@ async function onClusterAction(e) {
       case 'edit':
         editCluster(c);
         break;
-      case 'delete':
-        if (await confirmModal('Delete cluster', `Delete <b>${esc(c.name)}</b>? Its Pi-holes and sites stay in pi-warmer, outside any cluster.`, 'Delete', { danger: true })) {
-          await api('DELETE', `/clusters/${id}`);
-          await reloadClusters();
-          toast('Cluster deleted', 'ok');
-        }
+      case 'delete': {
+        // Sites can be handed to another cluster (e.g. when migrating to new Pi-holes);
+        // otherwise they stay in pi-warmer outside any cluster.
+        const sites = siteCache.filter((s) => s.cluster_id === c.id);
+        const others = clusterCache.filter((x) => x.id !== c.id);
+        const offerMove = sites.length && others.length;
+        openModal({
+          title: 'Delete cluster',
+          danger: true,
+          submitLabel: 'Delete',
+          body: `<p>Delete <b>${esc(c.name)}</b>? Its Pi-holes stay in pi-warmer, outside any cluster.${offerMove ? '' : ' Its sites do too.'}</p>
+            ${offerMove ? `<label class="field"><span>Move its ${sites.length} site${sites.length > 1 ? 's' : ''} to</span><select name="move">
+              <option value="">No cluster (keep them unassigned)</option>
+              ${others.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>` : ''}`,
+          onSubmit: async (form) => {
+            const to = form.move?.value;
+            await api('DELETE', `/clusters/${id}${to ? `?move_sites_to=${to}` : ''}`);
+            await reloadClusters();
+            toast(to ? `Cluster deleted; sites moved to ${others.find((x) => String(x.id) === to)?.name}` : 'Cluster deleted', 'ok');
+          },
+        });
         break;
+      }
       case 'backup-master': {
         const m = c.members.find((x) => x.role === 'master');
         await takeBackup(m.id, btn);

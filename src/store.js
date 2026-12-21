@@ -200,10 +200,12 @@ export const Clusters = {
     });
   },
 
-  remove(id) {
+  // moveSitesTo: another cluster to hand this one's sites to (default: none).
+  remove(id, { moveSitesTo = null } = {}) {
+    if (moveSitesTo != null && (moveSitesTo === id || !this.get(moveSitesTo))) throw new HttpError(400, 'Choose another existing cluster to move the sites to');
     transaction(() => {
       db.prepare("UPDATE instances SET cluster_id = NULL, role = 'slave' WHERE cluster_id = ?").run(id);
-      db.prepare('UPDATE sites SET cluster_id = NULL WHERE cluster_id = ?').run(id);
+      db.prepare('UPDATE sites SET cluster_id = ? WHERE cluster_id = ?').run(moveSitesTo, id);
       if (!db.prepare('DELETE FROM clusters WHERE id = ?').run(id).changes) throw new HttpError(404, 'Cluster not found');
     });
   },
