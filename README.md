@@ -16,11 +16,54 @@ pi-warmer keeps several Pi-hole v6 instances in sync and monitors them from one 
 
 ## Quick start
 
+Install pi-warmer as a service on Linux, or run it from a checkout. The first time you open it, you create the administrator account. A setup wizard then helps you add Pi-holes, create a cluster, map sites, and schedule backups. You can skip any step and rerun the wizard from **Settings**.
+
+### Install on Linux
+
+The install script sets up pi-warmer as a systemd service that starts at boot. It works on Debian, Ubuntu, Raspberry Pi OS, Fedora, and similar distributions, on x86_64, arm64, and 32-bit ARM (armv7). Run it on any machine that can reach your Pi-holes. It doesn't have to be one of them.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jpuren/pi-warmer/main/scripts/install.sh | sudo bash
+```
+
+To read the script before you run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jpuren/pi-warmer/main/scripts/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+The script:
+
+1. Installs `git`, `curl`, `tar`, and `xz` with your package manager, if they're missing.
+2. Uses the Node.js 22.13 or later already on the machine. Otherwise it downloads the official Node.js 22 build from nodejs.org into `/opt/nodejs` and checks its SHA-256 checksum. It doesn't change your system Node.js.
+3. Clones pi-warmer into `/opt/pi-warmer`.
+4. Creates a `piwarmer` user with no login shell. The service runs as this user and can write only to `/var/lib/pi-warmer`.
+5. Writes the settings file `/etc/pi-warmer.env` and the service `/etc/systemd/system/pi-warmer.service`, then enables and starts the service.
+
+When it finishes, open `http://<machine address>:8420` and create the administrator account.
+
+| Task | Command |
+|---|---|
+| View logs | `journalctl -u pi-warmer -f` |
+| Restart | `sudo systemctl restart pi-warmer` |
+| Change settings | Edit `/etc/pi-warmer.env`, then restart. The variables are in [Configuration](#configuration). |
+| Update | `sudo /opt/pi-warmer/scripts/install.sh update` |
+| Uninstall | `sudo /opt/pi-warmer/scripts/install.sh uninstall` |
+| Uninstall and delete all data | `sudo /opt/pi-warmer/scripts/install.sh uninstall --purge` |
+
+Updating keeps your settings and data. Uninstalling without `--purge` keeps `/var/lib/pi-warmer` (the database, backups, and encryption key) and `/etc/pi-warmer.env`.
+
+To install a different branch, tag, or fork, or to change the install directory or port, set `PIWARMER_REF`, `PIWARMER_REPO`, `PIWARMER_DIR`, or `PORT` before the command, for example `curl ... | sudo PIWARMER_REF=v1.0.0 bash`.
+
+pi-warmer listens on all interfaces and holds administrator credentials for your Pi-holes. Restrict access with a firewall, or set `HOST=127.0.0.1` in `/etc/pi-warmer.env` and put an HTTPS reverse proxy in front (and set `PIWARMER_SECURE_COOKIES=1`).
+
+### Run from a checkout
+
 ```bash
 npm start    # http://localhost:8420
 ```
-
-On first visit, create the administrator account. A setup wizard then helps you add Pi-holes, create a cluster, map sites, and schedule backups. You can skip any step and rerun the wizard from **Settings**.
 
 ### Try it without real Pi-holes
 
@@ -213,6 +256,7 @@ src/cidr.js          IP and CIDR matching
 src/routes.js        REST API and event stream
 public/              Web interface (plain JavaScript)
 mock/mock-pihole.js  Fake Pi-holes for development
+scripts/install.sh   Linux installer (systemd service)
 ```
 
 ## Trademarks

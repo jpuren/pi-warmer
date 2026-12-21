@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Install, update or remove pi-warmer on a Linux machine that uses systemd.
+#
+#   curl -fsSL https://raw.githubusercontent.com/jpuren/pi-warmer/main/scripts/install.sh | sudo bash
+#   sudo /opt/pi-warmer/scripts/install.sh update
+#   sudo /opt/pi-warmer/scripts/install.sh uninstall [--purge]
+#
+# What install does:
+#   1. Installs git, curl and tar with the system package manager (if missing).
+#   2. Uses the Node.js 22.13+ already on the machine, or downloads the official
+#      Node.js 22 build from nodejs.org into /opt/nodejs and checks its checksum.
+#   3. Clones pi-warmer into /opt/pi-warmer (owned by root, read-only for the service).
+#   4. Creates an unprivileged "piwarmer" user and the data directory /var/lib/pi-warmer.
+#   5. Writes /etc/pi-warmer.env (kept on later runs) and a hardened systemd unit,
+#      then enables the service so it starts at boot.
+#
+# Settings (environment variables):
+#   PIWARMER_REPO  git URL to install from   (default: https://github.com/jpuren/pi-warmer.git)
+#   PIWARMER_REF   branch or tag to install  (default: main)
+#   PIWARMER_DIR   install directory         (default: /opt/pi-warmer)
+#   PORT           port for a new install    (default: 8420)
+
+set -euo pipefail
+
+REPO="${PIWARMER_REPO:-https://github.com/jpuren/pi-warmer.git}"
+REF="${PIWARMER_REF:-main}"
+APP_DIR="${PIWARMER_DIR:-/opt/pi-warmer}"
+DATA_DIR="/var/lib/pi-warmer"
+ENV_FILE="/etc/pi-warmer.env"
+UNIT_FILE="/etc/systemd/system/pi-warmer.service"
+SERVICE_USER="piwarmer"
+NODE_MAJOR=22
+NODE_MIN="22.13.0"
+NODE_ROOT="/opt/nodejs"
+TMP_DIR=""
+trap '[ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; true' EXIT
+
+log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# True when version $1 is greater than or equal to version $2.
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+# Node.js architecture name for this machine.
+node_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)  echo x64 ;;
+    aarch64|arm64) echo arm64 ;;
+    armv7l)        echo armv7l ;;
+    *) die "Unsupported CPU ($(uname -m)). Node.js $NODE_MAJOR needs x86_64, arm64 or armv7l (a Pi Zero or Pi 1 is too old)." ;;
+  esac
+}
+
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    die "Run this as root, for example: curl -fsSL <url> | sudo bash"
+  fi
+}
+
+check_system() {
+  [ "$(uname -s)" = "Linux" ] || die "This script supports Linux only."
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+    || die "systemd is required (pi-warmer runs as a systemd service)."
+  # Node.js needs glibc; Alpine (musl) is not supported by the official builds.
+  if ls /lib/ld-musl-* >/dev/null 2>&1; then
+    die "Alpine/musl is not supported. Use Debian, Ubuntu, Raspberry Pi OS, Fedora or similar."
+  fi
+}
+
+install_packages() {
+  local missing=()
+  for c in git curl tar xz; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
+  [ -f /etc/ssl/certs/ca-certificates.crt ] || [ -d /etc/pki/tls/certs ] || missing+=(ca-certificates)
+  [ ${#missing[@]} -eq 0 ] && return
+  log "Installing packages: git curl tar xz ca-certificates"
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates tar xz-utils
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q git curl ca-certificates tar xz
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y -q git curl ca-certificates tar xz
+  elif command -v zypper >/dev/null 2>&1; then
+    zypper --non-interactive install git curl ca-certificates tar xz
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -Sy --noconfirm --needed git curl ca-certificates tar xz
+  else
+    die "No supported package manager found. Install git, curl, tar and xz, then run this again."
+  fi
+}
+
+# Sets NODE_BIN to a Node.js >= 22.13 that the service user can run.
+ensure_node() {
+  local found real ver
+  found="$(command -v node 2>/dev/null || true)"
+  if [ -n "$found" ]; then
+    real="$(readlink -f "$found")"
+    ver="$("$real" -p 'process.versions.node' 2>/dev/null || echo 0)"
+    case "$real" in
+      /home/*|/root/*) ;; # per-user installs (nvm and similar) can't be used by the service
+      *) if version_ge "$ver" "$NODE_MIN"; then
+           NODE_BIN="$real"; log "Using Node.js $ver at $NODE_BIN"; return
+         fi ;;
+    esac
+  fi
+  install_node
+}
+
+install_node() {
+  local arch base file ver tmp
+  arch="$(node_arch)"
+  base="https://nodejs.org/dist/latest-v${NODE_MAJOR}.x"
+  tmp="$(mktemp -d)"
+  TMP_DIR="$tmp"
+  log "Looking up the latest Node.js ${NODE_MAJOR} for linux-${arch}"
+  curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt" || die "Could not reach nodejs.org."
+  file="$(node_tarball_name "$tmp/SHASUMS256.txt" "$arch")"
+  [ -n "$file" ] || die "No Node.js ${NODE_MAJOR} build found for linux-${arch}."
+  ver="${file#node-}"; ver="${ver%%-linux-*}"
+  if [ -x "$NODE_ROOT/$ver/bin/node" ]; then
+    log "Node.js $ver is already in $NODE_ROOT"
+  else
+    log "Downloading $file"
+    curl -fSL --progress-bar "$base/$file" -o "$tmp/$file" || die "Download failed."
+    log "Checking the SHA-256 checksum"
+    (cd "$tmp" && grep " $file\$" SHASUMS256.txt | sha256sum -c --quiet -) \
+      || die "Checksum mismatch for $file. Nothing was installed."
+    rm -rf "${NODE_ROOT:?}/$ver"
+    mkdir -p "$NODE_ROOT/$ver"
+    tar -xJf "$tmp/$file" -C "$NODE_ROOT/$ver" --strip-components=1
+  fi
+  ln -sfn "$NODE_ROOT/$ver" "$NODE_ROOT/current"
+  NODE_BIN="$NODE_ROOT/current/bin/node"
+  log "Using Node.js $ver at $NODE_BIN"
+}
+
+# Prints the tarball file name for an architecture from a SHASUMS256.txt file.
+node_tarball_name() {
+  awk -v a="linux-$2.tar.xz" '$2 ~ "^node-v[0-9.]+-" a "$" { print $2; exit }' "$1"
+}
+
+fetch_code() {
+  if [ -d "$APP_DIR/.git" ]; then
+    log "Updating $APP_DIR to $REF"
+    git -C "$APP_DIR" remote set-url origin "$REPO"
+    git -C "$APP_DIR" fetch --quiet --depth 1 origin "$REF"
+    git -C "$APP_DIR" reset --quiet --hard FETCH_HEAD
+  else
+    [ ! -e "$APP_DIR" ] || [ -z "$(ls -A "$APP_DIR" 2>/dev/null)" ] \
+      || die "$APP_DIR exists and is not a pi-warmer checkout. Move it away or set PIWARMER_DIR."
+    log "Cloning $REPO ($REF) into $APP_DIR"
+    git clone --quiet --depth 1 --branch "$REF" "$REPO" "$APP_DIR"
+  fi
+  chown -R root:root "$APP_DIR"
+  chmod +x "$APP_DIR/scripts/install.sh" 2>/dev/null || true
+}
+
+create_user() {
+  if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    log "Creating the $SERVICE_USER user"
+    useradd --system --user-group --home-dir "$DATA_DIR" --no-create-home \
+      --shell /usr/sbin/nologin "$SERVICE_USER"
+  fi
+  # Data left by an earlier install must belong to the service user.
+  [ -d "$DATA_DIR" ] && chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+  return 0
+}
+
+write_env() {
+  if [ -f "$ENV_FILE" ]; then
+    log "Keeping the existing $ENV_FILE"
+    return
+  fi
+  log "Writing $ENV_FILE"
+  cat > "$ENV_FILE" <<EOF
+# pi-warmer settings. Restart after editing: sudo systemctl restart pi-warmer
+PORT=${PORT:-8420}
+# Listen on all interfaces. Use 127.0.0.1 if a reverse proxy sits in front.
+HOST=0.0.0.0
+# Set to 1 when you serve pi-warmer over HTTPS (for example behind a reverse proxy).
+PIWARMER_SECURE_COOKIES=0
+# PIWARMER_SESSION_HOURS=168
+# Optional: use your own key for encrypting stored Pi-hole passwords instead of data/secret.key.
+# PIWARMER_SECRET=
+EOF
+  chmod 0640 "$ENV_FILE"
+  chown root:"$SERVICE_USER" "$ENV_FILE"
+}
+
+write_unit() {
+  log "Writing $UNIT_FILE"
+  cat > "$UNIT_FILE" <<EOF
+[Unit]
+Description=pi-warmer (Pi-hole cluster manager)
+Documentation=https://github.com/jpuren/pi-warmer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SERVICE_USER
+Group=$SERVICE_USER
+WorkingDirectory=$APP_DIR
+EnvironmentFile=$ENV_FILE
+Environment=PIWARMER_DATA=$DATA_DIR
+ExecStart=$NODE_BIN --disable-warning=ExperimentalWarning server.js
+Restart=on-failure
+RestartSec=5
+
+# pi-warmer may only write to its data directory.
+StateDirectory=pi-warmer
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$UNIT_FILE"
+}
+
+start_service() {
+  systemctl daemon-reload
+  systemctl enable pi-warmer >/dev/null 2>&1
+  systemctl restart pi-warmer
+  local port i
+  port="$(sed -n 's/^PORT=\([0-9]*\).*/\1/p' "$ENV_FILE" | tail -n1)"
+  port="${port:-8420}"
+  for i in $(seq 1 20); do
+    if curl -fs -o /dev/null "http://127.0.0.1:${port}/api/auth/status"; then
+      local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+      echo
+      log "pi-warmer is running and will start at boot."
+      echo "    Open http://${ip:-localhost}:${port} and create the administrator account."
+      echo "    Logs:    journalctl -u pi-warmer -f"
+      echo "    Update:  sudo $APP_DIR/scripts/install.sh update"
+      return
+    fi
+    sleep 1
+  done
+  journalctl -u pi-warmer -n 20 --no-pager >&2 || true
+  die "pi-warmer did not start. See the log above (journalctl -u pi-warmer)."
+}
+
+do_install() {
+  need_root
+  check_system
+  install_packages
+  ensure_node
+  fetch_code
+  create_user
+  write_env
+  write_unit
+  start_service
+}
+
+do_uninstall() {
+  need_root
+  log "Stopping and removing the pi-warmer service"
+  systemctl disable --now pi-warmer >/dev/null 2>&1 || true
+  rm -f "$UNIT_FILE"
+  systemctl daemon-reload
+  rm -rf "$APP_DIR"
+  if [ "${1:-}" = "--purge" ]; then
+    log "Deleting data, settings and the $SERVICE_USER user"
+    rm -rf "$DATA_DIR" "$ENV_FILE"
+    userdel "$SERVICE_USER" 2>/dev/null || true
+  else
+    log "Kept $DATA_DIR (database, backups, secret.key) and $ENV_FILE. Add --purge to delete them."
+  fi
+  [ -d "$NODE_ROOT" ] && warn "Node.js in $NODE_ROOT was left in place. Remove it with: sudo rm -rf $NODE_ROOT"
+  return 0
+}
+
+main() {
+  case "${1:-install}" in
+    install|update) do_install ;;
+    uninstall)      shift; do_uninstall "${1:-}" ;;
+    *) die "Unknown command '$1'. Use: install, update or uninstall [--purge]." ;;
+  esac
+}
+
+# Lets tests source the helper functions without running anything.
+if [ "${PIWARMER_INSTALL_LIB:-}" != "1" ]; then
+  main "$@"
+fi
