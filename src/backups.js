@@ -7,14 +7,15 @@
 //   pre-sync       slave snapshot taken right before a sync changes it
 //   master-export  the master export that a sync pushed to slaves
 //   pre-restore    target snapshot taken right before a restore
+//   pre-edit       snapshot taken right before the DNS record editor changes a Pi-hole
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { db, getSetting } from './db.js';
 import { HttpError } from './http.js';
 
-export const BACKUP_KINDS = ['scheduled', 'manual', 'pre-sync', 'master-export', 'pre-restore'];
-const AUTOMATIC = ['pre-sync', 'master-export', 'pre-restore'];
+export const BACKUP_KINDS = ['scheduled', 'manual', 'pre-sync', 'master-export', 'pre-restore', 'pre-edit'];
+const AUTOMATIC = ['pre-sync', 'master-export', 'pre-restore', 'pre-edit'];
 
 const root = path.join(config.dataDir, 'backups');
 const FILE_RE = /^[\w-]+\.zip$/;

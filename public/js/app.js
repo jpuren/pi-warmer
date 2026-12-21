@@ -228,6 +228,7 @@ const VIEWS = {
   clusters: { title: 'Clusters', render: renderClusters },
   instances: { title: 'Instances', render: renderInstances },
   insights: { title: 'Insights', render: (root) => renderInsights(root, viewCtx()) },
+  dns: { title: 'DNS records', render: (root) => renderDns(root, viewCtx()) },
   backups: { title: 'Backups', render: renderBackups },
   log: { title: 'Activity', render: renderLog },
   settings: { title: 'Settings', render: renderSettings },
@@ -1177,6 +1178,7 @@ const KIND_INFO = {
   'pre-sync': { label: 'pre-sync', cls: 'muted' },
   'master-export': { label: 'sync export', cls: 'muted' },
   'pre-restore': { label: 'pre-restore', cls: 'warn' },
+  'pre-edit': { label: 'pre-edit', cls: 'muted' },
 };
 const SCHEDULE_LABEL = { off: 'Off', daily: 'Daily', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const hourLabel = (h) => `${String(h).padStart(2, '0')}:00`;
@@ -1486,6 +1488,17 @@ function activityDetail(l, statusBadge) {
     return `<div>Restored <b>${esc(r.target)}</b> from ${esc(r.backupOf)}'s backup of ${when(r.backupAt)} (${r.mode === 'full' ? 'everything' : 'lists &amp; clients'})</div>
       ${r.actions?.length ? `<div class="dim small">${r.actions.map(esc).join(' → ')}</div>` : ''}
       ${r.error ? `<div class="err-text">${esc(r.error)}</div>` : ''}`;
+  }
+  if (d.dnsEdit) {
+    const e = d.dnsEdit;
+    const lines = Object.entries(e.changes || {}).map(([w, c]) => `${w === 'hosts' ? 'Local DNS' : 'CNAME'}: +${c.added.length} / −${c.removed.length}`).join(' · ');
+    return `<div>Edited local DNS on <b>${esc(e.target)}</b> <span class="dim">${esc(lines)}</span></div>
+      <details><summary>${(e.nodes || []).length} node(s)</summary><div class="log-detail">
+        ${Object.entries(e.changes || {}).map(([w, c]) => [...c.added.map((l) => `<div class="mono small ok-text">+ ${esc(l)}</div>`), ...c.removed.map((l) => `<div class="mono small err-text">− ${esc(l)}</div>`)].join('')).join('')}
+        ${(e.nodes || []).map((n) => `<div><b>${esc(n.name)}</b> - <span class="badge plain ${n.status === 'ok' ? 'ok' : n.status === 'warning' ? 'warn' : 'err'}">${esc(n.status)}</span>${n.error ? ` <span class="err-text">${esc(n.error)}</span>` : ''}</div>`).join('')}
+        ${e.notSynced?.length ? `<div class="dim">${e.notSynced.map((w) => (w === 'hosts' ? 'Local DNS records' : 'CNAMEs')).join(' and ')} are not in this cluster's sync scope, so only the master changed.</div>` : ''}
+      </div></details>
+      ${e.error ? `<div class="err-text">${esc(e.error)}</div>` : ''}`;
   }
   if (d.backup) {
     const b = d.backup;

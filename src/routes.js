@@ -13,6 +13,7 @@ import { listBackups, getBackup, backupFile, updateBackup, deleteBackup, removeB
 import { backupInstance, restoreBackup, currentSummaries, nextBackupAt } from './backup-jobs.js';
 import { probeSettings, probeInstance, forgetProbe } from './probe.js';
 import { getInsights, forgetInsights } from './insights.js';
+import { readRecords, saveRecords } from './dns-records.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -313,6 +314,18 @@ export function buildRouter() {
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
     force: query.get('refresh') === '1',
   }));
+  // ---------- local DNS records ----------
+  const recordTarget = (query, body) => {
+    const cluster = body?.cluster ?? query?.get('cluster');
+    const instance = body?.instance ?? query?.get('instance');
+    if (!cluster && !instance) throw new HttpError(400, 'Choose a cluster or an instance');
+    return cluster ? { clusterId: idParam(cluster) } : { instanceId: idParam(instance) };
+  };
+  r.on('GET', '/api/dns-records', ({ query }) => readRecords(recordTarget(query)));
+  r.on('PUT', '/api/dns-records', async ({ req }) => {
+    const d = await readJson(req);
+    return saveRecords(recordTarget(null, d), d);
+  });
   // ---------- sync log ----------
   r.on('GET', '/api/sync-log', ({ query }) => SyncLog.list({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
