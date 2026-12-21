@@ -571,7 +571,7 @@ export class Topology {
     ctx.textAlign = 'right';
     draw('SOURCES · SUBNETS', cx + 12 + 4, this.headY.c); // +4: trailing letter-spacing
     ctx.textAlign = 'center';
-    draw('RESOLVER CLUSTERS', px, this.headY.p);
+    draw('PI-HOLE CLUSTERS', px, this.headY.p);
     draw('UPSTREAM · OUTCOME', ux, this.headY.u);
     spacing(ctx, 0);
   }
@@ -712,7 +712,7 @@ export class Topology {
         ctx.font = `600 10px ${MONO}`;
         spacing(ctx, 0.5);
         const subW = Math.max(
-          ctx.measureText(`${isMaster ? 'MASTER · ' : ''}999.9k q/m`).width + (isMaster ? 13 : 0),
+          ctx.measureText(`${isMaster ? 'PRIMARY · ' : ''}999.9k q/m`).width + (isMaster ? 13 : 0),
           ctx.measureText('⟳ RESTARTING').width,
         );
         const ringR = (isMaster ? 25 : 19) + 5;
@@ -729,9 +729,9 @@ export class Topology {
     if (cluster.syncing) return { label: '◆ SYNCING', color: C.white };
     if (cluster.error) return { label: '▲ ERROR', color: C.red };
     const d = Object.values(cluster.drift || {});
-    if (d.some((x) => x.error)) return { label: '▲ NODE ERR', color: C.red };
+    if (d.some((x) => x.error)) return { label: '▲ MEMBER ERROR', color: C.red };
     if (d.some((x) => x.parts?.length)) return { label: '◇ DRIFT', color: C.amber };
-    if (!cluster.checkedAt) return { label: '○ PENDING', color: C.grey };
+    if (!cluster.checkedAt) return { label: '○ NOT CHECKED', color: C.grey };
     return { label: `● IN SYNC${cluster.syncMode === 'auto' ? ' · AUTO' : ''}`, color: C.lime };
   }
 
@@ -1047,7 +1047,7 @@ export class Topology {
     if (syncing) { sub = `⟳ ${syncing.toUpperCase()}`; subCol = rgba(C.white, 0.95); }
     else if (!d.online) { sub = d.enabled ? 'OFFLINE' : 'DISABLED'; subCol = rgba(C.red, 0.95); }
     else if (d.refusing) { sub = `REFUSING ${Math.round(d.refusing.ratio * 100)}%`; subCol = rgba(C.red, 0.95); }
-    else { sub = `${isMaster ? 'MASTER · ' : ''}${fmtRate(d.qpm)} q/m`; subCol = isMaster ? rgba(GOLD, 1) : rgba(col, 0.95); }
+    else { sub = `${isMaster ? 'PRIMARY · ' : ''}${fmtRate(d.qpm)} q/m`; subCol = isMaster ? rgba(GOLD, 1) : rgba(col, 0.95); }
     const subX = lx + (showCrown ? 13 : 0);
     ctx.textAlign = 'left';
     ctx.font = `600 12px ${FONT}`;

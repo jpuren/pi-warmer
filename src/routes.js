@@ -16,6 +16,7 @@ import { alertConfig, listAlerts, clearHistory, saveRules, Channels, publicChann
 import { getInsights, forgetInsights } from './insights.js';
 import { readRecords, saveRecords } from './dns-records.js';
 import { updateState, checkForUpdate, updateAvailable, requestUpdate, cancelRequest } from './updates.js';
+import { diskStatus, DEFAULT_MIN_FREE_PCT } from './disk.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -68,8 +69,11 @@ export function buildRouter() {
   r.on('GET', '/api/settings', () => ({
     poll_interval: getSetting('poll_interval', 5),
     backup_retention: getSetting('backup_retention', 10),
+    backup_min_free_pct: getSetting('backup_min_free_pct', DEFAULT_MIN_FREE_PCT),
     ...probeSettings(),
   }));
+
+  r.on('GET', '/api/disk', () => diskStatus({ withBackups: true }));
 
   r.on('PUT', '/api/settings', async ({ req }) => {
     const d = await readJson(req);
@@ -83,6 +87,11 @@ export function buildRouter() {
       const v = Number(d.backup_retention);
       if (!Number.isInteger(v) || v < 1 || v > 100) throw new HttpError(400, 'Backup retention must be 1-100');
       setSetting('backup_retention', v);
+    }
+    if (d.backup_min_free_pct !== undefined) {
+      const v = Number(d.backup_min_free_pct);
+      if (!Number.isInteger(v) || v < 0 || v > 90) throw new HttpError(400, 'The free space limit must be 0-90%');
+      setSetting('backup_min_free_pct', v);
     }
     if (d.probe_enabled !== undefined) setSetting('probe_enabled', !!d.probe_enabled);
     if (d.update_auto_check !== undefined) setSetting('update_auto_check', !!d.update_auto_check);

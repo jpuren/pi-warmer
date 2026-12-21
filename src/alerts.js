@@ -9,8 +9,9 @@ import { bus } from './events.js';
 import { HttpError } from './http.js';
 import { getSnapshot } from './monitor.js';
 import { Clusters } from './store.js';
-import { nextBackupAt } from './backup-jobs.js';
+import { nextBackupAt, scheduledFailures } from './backup-jobs.js';
 import { CHANNEL_TYPES, sendNotification } from './notify.js';
+import { diskStatus } from './disk.js';
 
 const GRAVITY_STALE_DAYS = 10;
 const BACKUP_GRACE_MS = 6 * 3600 * 1000;
@@ -19,14 +20,16 @@ export const RULES = {
   node_down: { label: 'Pi-hole unreachable', hint: 'The Pi-hole API stops answering.', severity: 'critical', delay: 2, enabled: true },
   node_refusing: { label: 'Refusing queries', hint: 'Most of the queries a Pi-hole receives are being REFUSED, usually because it is overloaded or rate-limiting a flood. Treated like an outage.', severity: 'critical', delay: 1, enabled: true },
   client_refused: { label: 'Client rate-limited', hint: 'One or a few devices are being REFUSED (rate limiting) while the Pi-hole still answers everyone else. Usually a misbehaving device or a query flood from one client.', severity: 'warning', delay: 0, enabled: true },
-  dns_down: { label: 'DNS not answering', hint: 'The API is up but the Pi-hole does not answer DNS queries (needs DNS probes on).', severity: 'critical', delay: 2, enabled: true },
-  dns_upstream: { label: 'Upstream resolution failing', hint: 'Answers cached names but cannot resolve new ones, so its upstream DNS is probably broken.', severity: 'warning', delay: 5, enabled: true },
-  sync_error: { label: 'Sync problem', hint: 'A sync failed, or a cluster cannot reach its master.', severity: 'warning', delay: 2, enabled: true },
-  drift: { label: 'Cluster drift', hint: 'A slave differs from its master and has not healed (manual clusters, or auto clusters whose sync fails).', severity: 'warning', delay: 15, enabled: true },
-  backup_overdue: { label: 'Backup overdue', hint: 'A scheduled master backup has not succeeded on time.', severity: 'warning', delay: 0, enabled: true },
+  dns_down: { label: 'DNS not answering', hint: "The API is up but the Pi-hole doesn't answer DNS queries. Needs DNS checks turned on in Settings.", severity: 'critical', delay: 2, enabled: true },
+  dns_upstream: { label: 'Upstream resolution failing', hint: "Answers cached names but can't resolve new ones, so its upstream DNS servers are probably failing.", severity: 'warning', delay: 5, enabled: true },
+  sync_error: { label: 'Sync problem', hint: "A sync failed, or a cluster can't reach its primary.", severity: 'warning', delay: 2, enabled: true },
+  drift: { label: 'Cluster drift', hint: "A replica differs from its primary and hasn't been synced, either because the cluster syncs manually or because automatic sync is failing.", severity: 'warning', delay: 15, enabled: true },
+  backup_overdue: { label: 'Backup overdue', hint: "A scheduled backup of a cluster's primary didn't finish on time.", severity: 'warning', delay: 0, enabled: true },
   mixed_versions: { label: 'Mixed versions in a cluster', hint: 'Cluster members run different Pi-hole releases.', severity: 'warning', delay: 30, enabled: true },
   blocking_off: { label: 'Blocking disabled', hint: 'Ad blocking is switched off on a Pi-hole.', severity: 'warning', delay: 30, enabled: true },
   gravity_stale: { label: 'Gravity not updated', hint: `Blocklists have not been refreshed for more than ${GRAVITY_STALE_DAYS} days.`, severity: 'warning', delay: 0, enabled: true },
+  backup_failed: { label: 'Backup failed', hint: "A cluster's latest scheduled backup failed. Clears when the next one succeeds.", severity: 'warning', delay: 0, enabled: true },
+  disk_low: { label: 'Backups paused (low disk space)', hint: 'Free space on the pi-warmer server is below the limit in Settings, so scheduled and manual backups are paused.', severity: 'warning', delay: 0, enabled: true },
   update: { label: 'Pi-hole update available', hint: 'A newer Pi-hole release exists.', severity: 'info', delay: 60, enabled: true },
 };
 
@@ -199,12 +202,16 @@ function gather() {
     if (c.versions?.mixed?.length) {
       add('mixed_versions', c.id, { ...ctx, title: `${c.name}: members run different versions`, detail: c.versions.mixed.map((m) => `${m.component}: ${Object.entries(m.versions).map(([v, n]) => `${v} (${n.join(', ')})`).join(' vs ')}`).join('; ') });
     }
-    const problems = [c.error && c.error !== 'No master assigned' ? c.error : null, c.pair?.error ? `Pairing with ${c.pair.source}: ${c.pair.error}` : null].filter(Boolean);
+    const problems = [c.error && c.error !== 'No primary assigned' ? c.error : null, c.pair?.error ? `Pairing with ${c.pair.source}: ${c.pair.error}` : null].filter(Boolean);
     if (problems.length) add('sync_error', c.id, { ...ctx, title: `${c.name}: sync problem`, detail: problems.join('; ') });
     if (!c.syncing) {
       const drifting = Object.entries(c.drift || {}).filter(([, v]) => v.parts?.length).map(([id, v]) => `${byId.get(Number(id))?.name || id}: ${v.parts.map((p) => (p.startsWith('config:') ? p.slice(7) : p)).join(', ')}`);
-      if (c.pair?.parts?.length) drifting.unshift(`paired master vs ${c.pair.source}: ${c.pair.parts.map((p) => (p.startsWith('config:') ? p.slice(7) : p)).join(', ')}`);
+      if (c.pair?.parts?.length) drifting.unshift(`primary vs ${c.pair.source}: ${c.pair.parts.map((p) => (p.startsWith('config:') ? p.slice(7) : p)).join(', ')}`);
       if (drifting.length) add('drift', c.id, { ...ctx, title: `${c.name}: members differ from their source`, detail: drifting.join('; ') });
+    }
+    const failed = scheduledFailures().get(c.id);
+    if (failed) {
+      add('backup_failed', c.id, { ...ctx, title: `${c.name}: scheduled backup failed`, detail: `${failed.instance ? `Couldn't back up ${failed.instance}` : "Couldn't take the backup"}: ${failed.error}. pi-warmer tries again in 30 minutes.` });
     }
     const row = Clusters.get(c.id);
     if (row && row.backup_schedule !== 'off') {
@@ -213,6 +220,14 @@ function gather() {
         add('backup_overdue', c.id, { ...ctx, title: `${c.name}: scheduled backup is overdue`, detail: row.last_backup_at ? `Last successful backup ${new Date(row.last_backup_at).toLocaleString()}.` : 'No backup has succeeded yet. See Activity for the error.' });
       }
     }
+  }
+  const disk = diskStatus();
+  if (disk.paused) {
+    const gb = (n) => `${(n / 1073741824).toFixed(1)} GB`;
+    add('disk_low', 'data', {
+      instanceId: null, clusterId: null, title: 'Backups paused: low disk space',
+      detail: `${gb(disk.free)} of ${gb(disk.total)} free (${disk.freePct.toFixed(1)}%), below the ${disk.minFreePct}% limit. Scheduled and manual backups resume when there is more free space.`,
+    });
   }
   return out;
 }

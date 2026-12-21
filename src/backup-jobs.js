@@ -7,6 +7,7 @@ import { clientFor } from './pihole.js';
 import { Clusters, Instances, SyncLog } from './store.js';
 import { saveBackup, getBackup, backupFile } from './backups.js';
 import { gravitySummary, progress, lockCluster, unlockCluster, syncCluster, importSelection } from './sync.js';
+import { assertBackupSpace, diskStatus } from './disk.js';
 
 export const SCHEDULES = { off: 0, daily: 1, weekly: 7, fortnightly: 14 };
 
@@ -14,6 +15,8 @@ const busy = new Set(); // instance ids with a backup/restore in flight
 
 export async function backupInstance(inst, kind = 'manual', { note } = {}) {
   if (!inst) throw new HttpError(404, 'Instance not found');
+  // Safety backups before a change always run; scheduled and manual ones pause when the disk is nearly full.
+  if (kind === 'manual' || kind === 'scheduled') assertBackupSpace();
   const c = clientFor(inst);
   const [zip, summary] = await Promise.all([c.exportTeleporter(), gravitySummary(c).catch(() => null)]);
   const b = saveBackup(inst, zip, kind, { note, summary });
@@ -121,19 +124,25 @@ export function nextBackupAt(c) {
 }
 
 const lastAttempt = new Map();
+const lastFailure = new Map(); // cluster id -> { at, error, instance } while the latest scheduled backup failed
 let timer = null;
+
+// Clusters whose most recent scheduled backup failed, for the backup_failed alert.
+export const scheduledFailures = () => new Map(lastFailure);
 
 async function runScheduled(c) {
   const master = Instances.byCluster(c.id).find((i) => i.role === 'master' && i.enabled);
   const started = Date.now();
   let status = 'ok', detail;
   try {
-    if (!master) throw new Error('Cluster has no enabled master');
+    if (!master) throw new Error('This cluster has no enabled primary');
     const b = await backupInstance(master, 'scheduled');
     db.prepare('UPDATE clusters SET last_backup_at = ? WHERE id = ?').run(Date.now(), c.id);
+    lastFailure.delete(c.id);
     detail = { backup: { instance: master.name, backupId: b.id, schedule: c.backup_schedule } };
   } catch (e) {
     status = 'error';
+    lastFailure.set(c.id, { at: Date.now(), error: e.message, instance: master?.name || null });
     detail = { backup: { instance: master?.name || null, schedule: c.backup_schedule, error: e.message } };
     bus.emit('backup-done', { ok: false, instanceId: master?.id, kind: 'scheduled', error: e.message, cluster: c.name });
   }
@@ -142,8 +151,11 @@ async function runScheduled(c) {
 
 export function startBackupScheduler() {
   const tick = () => {
+    // Low disk space pauses the schedule; the disk_low alert reports it.
+    if (diskStatus().paused) return;
     for (const c of Clusters.list()) {
       const due = nextBackupAt(c);
+      if (due == null) lastFailure.delete(c.id); // schedule turned off
       if (due == null || Date.now() < due) continue;
       // After a failure, wait 30 minutes before trying again.
       if (Date.now() - (lastAttempt.get(c.id) || 0) < 30 * 60 * 1000) continue;

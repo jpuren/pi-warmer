@@ -2,6 +2,7 @@
 // app.js passes in its shared helpers (ctx) so these modules stay self-contained.
 
 const SEV_BADGE = { critical: 'err', warning: 'warn', info: 'info' };
+const SEV_LABEL = { critical: 'Critical', warning: 'Warning', info: 'Info' };
 const PALETTE = ['#00f0ff', '#ff2bd6', '#8a5cff', '#39ff88', '#ffb020', '#ff3860', '#8fd3ff', '#7c93a8'];
 
 function duration(ms) {
@@ -25,11 +26,11 @@ export async function renderInsights(root, ctx) {
   root.innerHTML = `
     <div class="page">
       <div class="page-head">
-        <div><h1>Insights</h1><div class="subtitle">Top domains and clients merged across every Pi-hole in scope. Each Pi-hole contributes its own top 50, so the long tail is approximate.</div></div>
+        <div><h1>Insights</h1><div class="subtitle">Top domains and clients across your Pi-holes for the last 24 hours. Each Pi-hole reports only its top 50, so lower rankings are approximate.</div></div>
       </div>
       <div class="toolbar">
         <select id="ins-scope" aria-label="Scope">
-          <option value="">All Pi-holes</option>
+          <option value="">All clusters</option>
           ${clusters.map((c) => `<option value="${c.id}" ${String(c.id) === insightScope ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
         </select>
         <button class="btn" id="ins-refresh">Refresh</button>
@@ -56,7 +57,7 @@ export async function renderInsights(root, ctx) {
           <span class="nm">${esc(r.label)}${r.label !== r.key ? ` <span class="dim">${esc(r.key)}</span>` : ''}</span>
           <span class="ct">${num(r.count)}</span>
           <div class="bar"><i data-w="${((r.count / max) * 100).toFixed(1)}"></i></div>
-        </div>`).join('') : '<div class="pad-h dim">No data.</div>'}
+        </div>`).join('') : '<div class="pad-h dim">No data</div>'}
       <div class="gap-s"></div></div>`;
   };
 
@@ -66,26 +67,26 @@ export async function renderInsights(root, ctx) {
     const typeTotal = data.queryTypes.reduce((a, t) => a + t.count, 0) || 1;
     $('#ins-age').textContent = `updated ${ago(data.at)}`;
     $('#ins-body').innerHTML = `
-      ${!data.nodes.length ? '<div class="panel pad muted">No enabled Pi-holes in this scope.</div>' : `
+      ${!data.nodes.length ? '<div class="panel pad muted">No Pi-holes to show. Add a Pi-hole, or turn on monitoring for one.</div>' : `
       <div class="stats-row">
         <div class="stat"><b>${num(data.totals.queries)}</b><span>Queries (24h)</span></div>
         <div class="stat mag"><b>${num(data.totals.blocked)}</b><span>Blocked</span></div>
-        <div class="stat"><b>${pct(data.totals.queries ? (data.totals.blocked / data.totals.queries) * 100 : 0)}</b><span>Blocked share</span></div>
+        <div class="stat"><b>${pct(data.totals.queries ? (data.totals.blocked / data.totals.queries) * 100 : 0)}</b><span>Blocked (%)</span></div>
         <div class="stat lime"><b>${data.nodes.length - bad.length}/${data.nodes.length}</b><span>Pi-holes reporting</span></div>
       </div>
-      ${bad.length ? `<div class="panel pad warn-text mt-l">Could not read: ${bad.map((n) => `<b>${esc(n.name)}</b> (${esc(n.error)})`).join(', ')}. Their numbers are missing below.</div>` : ''}
+      ${bad.length ? `<div class="panel pad warn-text mt-l">Couldn't read ${bad.map((n) => `<b>${esc(n.name)}</b> (${esc(n.error)})`).join(', ')}, so the figures below leave ${bad.length === 1 ? 'it' : 'them'} out.</div>` : ''}
       <div class="ins-grid mt-l">
         ${list('Top permitted domains', data.topDomains, { nodes })}
         ${list('Top blocked domains', data.topBlocked, { blocked: true, nodes })}
         ${list('Top clients', data.topClients, { nodes })}
         ${list('Most blocked clients', data.topBlockedClients, { blocked: true, nodes })}
         <div class="panel"><h3>Query types</h3>
-          <div class="type-bar">${data.queryTypes.map((t, k) => `<i data-w="${((t.count / typeTotal) * 100).toFixed(2)}" data-bg="${PALETTE[k % PALETTE.length]}" title="${esc(t.type)}"></i>`).join('')}</div>
-          <div class="legend">${data.queryTypes.map((t, k) => `<span data-bg="${PALETTE[k % PALETTE.length]}">${esc(t.type)} ${((t.count / typeTotal) * 100).toFixed(1)}%</span>`).join('') || 'No data.'}</div>
+          <div class="type-bar">${data.queryTypes.map((t, k) => `<i data-w="${((t.count / typeTotal) * 100).toFixed(2)}" data-bg="${PALETTE[k % PALETTE.length]}" title="${esc(t.type)} · ${t.count.toLocaleString()}"></i>`).join('')}</div>
+          <div class="type-legend">${data.queryTypes.map((t, k) => `<span data-bg="${PALETTE[k % PALETTE.length]}">${esc(t.type)} ${((t.count / typeTotal) * 100).toFixed(1)}%</span>`).join('') || 'No data'}</div>
         </div>
         <div class="panel"><h3>Load by Pi-hole</h3>
           <table class="data"><thead><tr><th>Pi-hole</th><th class="right">Queries</th><th class="right">Blocked</th></tr></thead><tbody>
-          ${data.nodes.map((n) => `<tr><td>${esc(n.name)}</td><td class="right mono">${n.ok ? num(n.total) : '<span class="err-text">unreachable</span>'}</td><td class="right mono">${n.ok ? pct(n.total ? (n.blocked / n.total) * 100 : 0) : '—'}</td></tr>`).join('')}
+          ${data.nodes.map((n) => `<tr><td>${esc(n.name)}</td><td class="right mono">${n.ok ? num(n.total) : '<span class="err-text">Unreachable</span>'}</td><td class="right mono">${n.ok ? pct(n.total ? (n.blocked / n.total) * 100 : 0) : '—'}</td></tr>`).join('')}
           </tbody></table></div>
       </div>`}`;
     // Inline style attributes are blocked by our CSP; set them through the DOM instead.
@@ -94,7 +95,7 @@ export async function renderInsights(root, ctx) {
   }
 
   $('#ins-scope', root).addEventListener('change', (e) => { insightScope = e.target.value; $('#ins-body').innerHTML = '<div class="panel pad muted">Loading…</div>'; load(false); });
-  $('#ins-refresh', root).addEventListener('click', async (e) => { e.target.disabled = true; await load(true); e.target.disabled = false; toast('Insights refreshed', 'ok', 1800); });
+  $('#ins-refresh', root).addEventListener('click', async (e) => { e.target.disabled = true; await load(true); e.target.disabled = false; });
   insightTimer = setInterval(() => { if (S.view === 'insights') load(false); else clearInterval(insightTimer); }, 60000);
   await load(false);
 }
@@ -109,19 +110,19 @@ export async function renderDns(root, ctx) {
   if (S.view !== 'dns') return;
   const targets = [
     ...clusters.map((c) => ({ value: `c:${c.id}`, label: `${c.name} (cluster)` })),
-    ...instances.filter((i) => !i.cluster_id).map((i) => ({ value: `i:${i.id}`, label: `${i.name} (standalone)` })),
+    ...instances.filter((i) => !i.cluster_id).map((i) => ({ value: `i:${i.id}`, label: i.name })),
   ];
   if (!targets.some((t) => t.value === dnsTarget)) dnsTarget = targets[0]?.value || '';
 
   root.innerHTML = `
     <div class="page" id="dns-page">
       <div class="page-head"><div><h1>DNS records</h1>
-        <div class="subtitle">Local DNS names and CNAMEs, edited once and written to every Pi-hole in the cluster. A safety backup is taken of each Pi-hole before it is changed.</div></div></div>
+        <div class="subtitle">Local DNS records and CNAMEs. Edit them once here and pi-warmer writes them to every Pi-hole in the cluster, backing up each one first.</div></div></div>
       ${targets.length ? `<div class="toolbar">
           <select id="dns-target" aria-label="Edit records for">${targets.map((t) => `<option value="${t.value}" ${t.value === dnsTarget ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
-          <input type="text" id="dns-filter" placeholder="Filter records…" aria-label="Filter records">
+          <input type="text" id="dns-filter" placeholder="Filter" aria-label="Filter records">
         </div>
-        <div id="dns-body"><div class="panel pad muted">Loading…</div></div>` : '<div class="panel pad muted">Add a Pi-hole instance first.</div>'}
+        <div id="dns-body"><div class="panel pad muted">Loading…</div></div>` : '<div class="panel pad muted">Add a Pi-hole first.</div>'}
     </div>`;
   if (!targets.length) return;
   const page = $('#dns-page', root);
@@ -134,12 +135,12 @@ export async function renderDns(root, ctx) {
   const hostRow = (r = { ip: '', names: '' }) => `<tr data-kind="host">
     <td><input type="text" data-f="ip" value="${esc(r.ip)}" placeholder="192.168.1.10" spellcheck="false" aria-label="IP address"></td>
     <td><input type="text" data-f="names" value="${esc(r.names)}" placeholder="nas.lan nas" spellcheck="false" aria-label="Host names"></td>
-    <td class="act"><button type="button" class="btn sm ghost" data-del title="Remove">✕</button></td></tr>`;
+    <td class="act"><button type="button" class="btn sm ghost" data-del title="Remove" aria-label="Remove record">✕</button></td></tr>`;
   const cnameRow = (r = { name: '', target: '', ttl: '' }) => `<tr data-kind="cname">
     <td><input type="text" data-f="name" value="${esc(r.name)}" placeholder="media.lan" spellcheck="false" aria-label="Alias"></td>
     <td><input type="text" data-f="target" value="${esc(r.target)}" placeholder="nas.lan" spellcheck="false" aria-label="Target"></td>
-    <td><input type="text" data-f="ttl" value="${esc(r.ttl)}" placeholder="TTL (optional)" spellcheck="false" aria-label="TTL"></td>
-    <td class="act"><button type="button" class="btn sm ghost" data-del title="Remove">✕</button></td></tr>`;
+    <td><input type="text" data-f="ttl" value="${esc(r.ttl)}" placeholder="Optional" spellcheck="false" aria-label="TTL"></td>
+    <td class="act"><button type="button" class="btn sm ghost" data-del title="Remove" aria-label="Remove CNAME">✕</button></td></tr>`;
 
   const collect = () => ({
     hosts: $$('tr[data-kind=host]', root).map((tr) => ({ ip: $('[data-f=ip]', tr).value, names: $('[data-f=names]', tr).value })).filter((r) => r.ip.trim() || r.names.trim()),
@@ -159,23 +160,23 @@ export async function renderDns(root, ctx) {
     const t = loaded.target;
     const slaves = loaded.nodes;
     const pill = (n, key, label) => (n.error ? `<span class="badge err plain">${esc(n.name)}: unreachable</span>`
-      : n[key] ? `<span class="badge ok plain">${esc(n.name)}: ${label} in sync</span>`
+      : n[key] ? `<span class="badge ok plain">${esc(n.name)}: ${label} match</span>`
       : `<span class="badge warn plain">${esc(n.name)}: ${label} differ</span>`);
     $('#dns-body').innerHTML = `
       <div class="panel pad">
-        <div class="dim small">${t.clusterName ? `Edited on the master <b>${esc(t.name)}</b> of <b>${esc(t.clusterName)}</b>${slaves.length ? ` and written to ${slaves.length} slave${slaves.length === 1 ? '' : 's'}` : ''}.` : `Edited directly on <b>${esc(t.name)}</b>.`}</div>
+        <div class="dim small">${t.clusterName ? `Changes are made on <b>${esc(t.name)}</b>, the primary of <b>${esc(t.clusterName)}</b>${slaves.length ? `, and copied to ${slaves.length} replica${slaves.length === 1 ? '' : 's'}` : ''}.` : `Changes are made on <b>${esc(t.name)}</b>.`}</div>
         ${slaves.length ? `<div class="node-pills">${slaves.map((n) => `${pill(n, 'hosts', 'records')} ${pill(n, 'cnames', 'CNAMEs')}`).join(' ')}</div>` : ''}
-        ${slaves.length && (!loaded.synced.hosts || !loaded.synced.cnames) ? `<p class="warn-text small">${[!loaded.synced.hosts && 'Local DNS records', !loaded.synced.cnames && 'CNAME records'].filter(Boolean).join(' and ')} ${(!loaded.synced.hosts && !loaded.synced.cnames) ? 'are' : 'is'} not in this cluster's sync scope, so changes will only reach the master. Add ${(!loaded.synced.hosts && !loaded.synced.cnames) ? 'them' : 'it'} under the cluster's settings to keep the slaves matching.</p>` : ''}
+        ${slaves.length && (!loaded.synced.hosts || !loaded.synced.cnames) ? `<p class="warn-text small">This cluster doesn't sync ${[!loaded.synced.hosts && 'local DNS records', !loaded.synced.cnames && 'CNAME records'].filter(Boolean).join(' or ')}, so changes only reach the primary. To copy them to the replicas, turn them on in the cluster's sync settings.</p>` : ''}
       </div>
-      <div class="panel mt-l"><h3 class="pad-h">Local DNS records <span class="dim small">· A / AAAA</span></h3>
-        <table class="data rec-table"><thead><tr><th>IP address</th><th>Host names (space separated)</th><th></th></tr></thead>
+      <div class="panel mt-l"><h3 class="pad-h">Local DNS records <span class="dim small">(A and AAAA)</span></h3>
+        <table class="data rec-table"><thead><tr><th>IP address</th><th>Host names (separate with spaces)</th><th></th></tr></thead>
           <tbody id="rows-host">${loaded.hosts.map(hostRow).join('')}</tbody></table>
-        <div class="pad-h"><button type="button" class="btn sm" id="add-host">+ Add record</button></div></div>
+        <div class="pad-h"><button type="button" class="btn sm" id="add-host">Add record</button></div></div>
       <div class="panel mt-l"><h3 class="pad-h">CNAME records</h3>
         <table class="data rec-table"><thead><tr><th>Alias</th><th>Points to</th><th>TTL</th><th></th></tr></thead>
           <tbody id="rows-cname">${loaded.cnames.map(cnameRow).join('')}</tbody></table>
-        <div class="pad-h"><button type="button" class="btn sm" id="add-cname">+ Add CNAME</button></div>
-        <div class="hint pad-h">A CNAME's target must itself resolve, usually to one of the local records above. A name can't be both a record and a CNAME.</div></div>
+        <div class="pad-h"><button type="button" class="btn sm" id="add-cname">Add CNAME</button></div>
+        <div class="hint pad-h">The target of a CNAME must resolve, usually to one of the local records above. A name can't be both a record and a CNAME.</div></div>
       <div class="form-error" id="dns-error"></div>
       <div class="btn-row mt-l"><button class="btn primary" id="dns-save" disabled>Save changes</button><button class="btn ghost" id="dns-revert" disabled>Discard changes</button></div>`;
     baseline = JSON.stringify(collect());
@@ -208,14 +209,14 @@ export async function renderDns(root, ctx) {
     const nodeCount = 1 + (loaded.nodes.length && (loaded.synced.hosts || loaded.synced.cnames) ? loaded.nodes.length : 0);
     const list = (d) => [...d.add.map((l) => `<div class="ok-text mono small">+ ${esc(l)}</div>`), ...d.del.map((l) => `<div class="err-text mono small">− ${esc(l)}</div>`)].join('');
     const ok = await confirmModal('Save DNS records',
-      `${list(dh)}${list(dc)}<p>This is written to <b>${nodeCount}</b> Pi-hole${nodeCount === 1 ? '' : 's'}. Each is backed up first, and its DNS resolver reloads briefly.</p>`, 'Save');
+      `${list(dh)}${list(dc)}<p>These changes are written to ${nodeCount} Pi-hole${nodeCount === 1 ? '' : 's'}. Each one is backed up first, and its DNS service restarts briefly.</p>`, 'Save');
     if (!ok) return;
     const btn = $('#dns-save');
     btn.disabled = true;
     try {
       const r = await api('PUT', '/dns-records', { ...bodyOf(), ...cur });
       const bad = (r.nodes || []).filter((n) => n.status !== 'ok');
-      toast(bad.length ? `Saved, but ${bad.map((n) => `${n.name}: ${n.error}`).join('; ')}` : 'DNS records saved', bad.length ? 'warn' : 'ok', bad.length ? 9000 : 4200);
+      toast(bad.length ? `Saved, with errors: ${bad.map((n) => `${n.name}: ${n.error}`).join('; ')}` : 'DNS records saved', bad.length ? 'warn' : 'ok', bad.length ? 9000 : 4200);
       await load();
     } catch (e) {
       err.textContent = e.message;
@@ -234,7 +235,7 @@ export async function renderDns(root, ctx) {
   });
   $('#dns-filter', root).addEventListener('input', applyFilter);
   $('#dns-target', root).addEventListener('change', async (e) => {
-    if (dirty() && !(await confirmModal('Discard changes', 'You have unsaved changes to these records. Switch anyway?', 'Discard'))) { e.target.value = dnsTarget; return; }
+    if (dirty() && !(await confirmModal('Discard changes?', "You haven't saved your changes to these records.", 'Discard', { danger: true }))) { e.target.value = dnsTarget; return; }
     dnsTarget = e.target.value;
     load();
   });
@@ -250,11 +251,11 @@ function alertLists(ctx, { active, history }) {
   const row = (a, resolved) => `<div class="alert-row">
     <span class="sev ${esc(a.severity)}"></span>
     <div><b>${esc(a.title)}</b>${a.detail ? `<div class="dim small">${esc(a.detail)}</div>` : ''}
-      <div class="dim small">${resolved ? `${when(a.opened_at)} → ${when(a.resolved_at)} · lasted ${duration(a.resolved_at - a.opened_at)}` : `since ${when(a.opened_at)} (${ago(a.opened_at)})`}</div></div>
-    <span class="badge plain ${SEV_BADGE[a.severity] || 'info'}">${esc(a.kind.replace(/_/g, ' '))}</span></div>`;
+      <div class="dim small">${resolved ? `${when(a.opened_at)} to ${when(a.resolved_at)} · lasted ${duration(a.resolved_at - a.opened_at)}` : `Since ${when(a.opened_at)} (${ago(a.opened_at)})`}</div></div>
+    <span class="badge plain ${SEV_BADGE[a.severity] || 'info'}">${esc(SEV_LABEL[a.severity] || a.severity)}</span></div>`;
   return {
-    active: active.length ? active.map((a) => row(a, false)).join('') : '<div class="pad-h pb dim">Nothing is wrong right now.</div>',
-    history: history.length ? history.map((a) => row(a, true)).join('') : '<div class="pad-h pb dim">No resolved alerts yet.</div>',
+    active: active.length ? active.map((a) => row(a, false)).join('') : '<div class="pad-h pb dim">No active alerts</div>',
+    history: history.length ? history.map((a) => row(a, true)).join('') : '<div class="pad-h pb dim">No resolved alerts</div>',
   };
 }
 
@@ -279,21 +280,21 @@ export async function renderAlerts(root, ctx) {
   root.innerHTML = `
     <div class="page">
       <div class="page-head"><div><h1>Alerts</h1>
-        <div class="subtitle">pi-warmer watches for outages, DNS that stopped answering, refused or rate-limited queries, failed syncs and more, and tells you through the channels below.</div></div></div>
+        <div class="subtitle">Choose which problems raise an alert and where pi-warmer sends notifications.</div></div></div>
       <div class="panel"><h3 class="pad-h">Active <span id="alerts-count" class="dim">${data.active.length ? `(${data.active.length})` : ''}</span></h3><div id="alerts-active">${lists.active}</div></div>
 
-      <div class="panel mt-l"><div class="row-h pad-h"><h3 class="m0">Notification channels</h3><button class="btn sm primary" id="chan-add">+ Add channel</button></div>
+      <div class="panel mt-l"><div class="row-h pad-h"><h3 class="m0">Notification channels</h3><button class="btn sm" id="chan-add">Add channel</button></div>
         <div id="chan-list"></div></div>
 
-      <div class="panel mt-l"><h3 class="pad-h">What to alert on</h3>
-        <table class="data rules-table"><thead><tr><th>On</th><th>Alert</th><th>Level</th><th>Wait (min)</th></tr></thead><tbody>
+      <div class="panel mt-l"><h3 class="pad-h">Alert rules</h3>
+        <table class="data rules-table"><thead><tr><th>On</th><th>Alert</th><th>Severity</th><th>Delay (min)</th></tr></thead><tbody>
           ${cfg.rules.map((r) => `<tr data-rule="${esc(r.kind)}">
             <td><input type="checkbox" data-f="enabled" ${r.enabled ? 'checked' : ''} aria-label="Enabled"></td>
             <td><b>${esc(r.label)}</b><div class="dim small">${esc(r.hint)}</div></td>
-            <td><span class="badge plain ${SEV_BADGE[r.severity]}">${esc(r.severity)}</span></td>
+            <td><span class="badge plain ${SEV_BADGE[r.severity]}">${esc(SEV_LABEL[r.severity] || r.severity)}</span></td>
             <td><input type="number" data-f="delay" min="0" max="1440" value="${r.delay}" aria-label="Minutes the problem must last before alerting"></td></tr>`).join('')}
         </tbody></table>
-        <div class="pad-h"><div class="hint">"Wait" is how long a problem must persist before pi-warmer alerts, which keeps brief blips and rolling updates quiet. A resolved message follows when it clears.</div>
+        <div class="pad-h"><div class="hint">Delay is how long a problem must last before you're alerted, so short outages and restarts don't notify you. You also get a message when the problem clears.</div>
         <div class="form-error" id="rules-error"></div><button class="btn primary" id="rules-save">Save</button></div></div>
 
       <div class="panel mt-l"><div class="row-h pad-h"><h3 class="m0">History</h3><button class="btn sm ghost" id="hist-clear">Clear</button></div>
@@ -303,13 +304,13 @@ export async function renderAlerts(root, ctx) {
   let channels = cfg.channels;
   const drawChannels = () => {
     $('#chan-list', root).innerHTML = channels.length ? channels.map((c) => `<div class="chan" data-chan="${c.id}">
-      <div class="grow"><b>${esc(c.name)}</b> <span class="badge plain info">${esc(cfg.types[c.type]?.label || c.type)}</span> ${c.enabled ? '' : '<span class="badge plain muted">paused</span>'}
+      <div class="grow"><b>${esc(c.name)}</b> <span class="badge plain info">${esc(cfg.types[c.type]?.label || c.type)}</span> ${c.enabled ? '' : '<span class="badge plain muted">Off</span>'}
         <div class="dim small mono">${esc(c.summary)}</div>
-        ${c.status ? `<div class="small ${c.status.ok ? 'ok-text' : 'err-text'}">${c.status.ok ? `Last message delivered ${ago(c.status.at)}` : `Last delivery failed ${ago(c.status.at)}: ${esc(c.status.error)}`}</div>` : ''}</div>
+        ${c.status ? `<div class="small ${c.status.ok ? 'ok-text' : 'err-text'}">${c.status.ok ? `Last message sent ${ago(c.status.at)}` : `Last message failed ${ago(c.status.at)}: ${esc(c.status.error)}`}</div>` : ''}</div>
       <button class="btn sm" data-act="test">Send test</button>
       <button class="btn sm ghost" data-act="edit">Edit</button>
       <button class="btn sm ghost" data-act="delete">Delete</button></div>`).join('')
-      : '<div class="pad-h pb dim">No channels yet. Alerts still appear here, but nothing will be sent until you add one (ntfy, Discord, Slack, Teams or a webhook).</div>';
+      : '<div class="pad-h pb dim">No channels. Alerts show on this page, but none are sent until you add a channel such as ntfy, Discord, Slack, Teams or a webhook.</div>';
   };
   drawChannels();
   const reloadChannels = async () => { channels = (await api('GET', '/alerts/config')).channels; drawChannels(); };
@@ -318,22 +319,22 @@ export async function renderAlerts(root, ctx) {
     <label class="field"><span>${esc(f.label)}</span>
       <input type="${f.secret ? 'password' : 'text'}" name="cfg_${esc(f.key)}" autocomplete="off" spellcheck="false"
         value="${f.secret ? '' : esc(ch?.config?.[f.key] ?? f.default ?? '')}"
-        placeholder="${f.secret && ch?.has?.[f.key] ? '•••••••• (leave blank to keep)' : esc(f.placeholder || '')}"></label>`).join('');
+        placeholder="${f.secret && ch?.has?.[f.key] ? 'Leave blank to keep the saved value' : esc(f.placeholder || '')}"></label>`).join('');
 
   const readCfg = (form, type) => Object.fromEntries((cfg.types[type]?.fields || []).map((f) => [f.key, form[`cfg_${f.key}`].value]));
 
   function channelDialog(ch) {
     const firstType = Object.keys(cfg.types)[0];
     openModal({
-      title: ch ? `Edit · ${ch.name}` : 'Add notification channel',
-      submitLabel: ch ? 'Save' : 'Add',
+      title: ch ? `Edit ${ch.name}` : 'Add channel',
+      submitLabel: ch ? 'Save' : 'Add channel',
       extraActions: '<button type="button" class="btn" data-act="test">Send test</button>',
       body: `
         ${ch ? '' : `<label class="field"><span>Type</span><select name="type">${Object.entries(cfg.types).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>`}
         <label class="field"><span>Name</span><input type="text" name="name" maxlength="64" value="${esc(ch?.name || '')}" placeholder="Phone" required></label>
         <div id="cfg-fields">${fieldsHtml(ch?.type || firstType, ch)}</div>
         <div class="hint" id="cfg-hint">${esc(cfg.types[ch?.type || firstType]?.hint || '')}</div>
-        <label class="check"><input type="checkbox" name="enabled" ${!ch || ch.enabled ? 'checked' : ''}> Enabled</label>
+        <label class="check"><input type="checkbox" name="enabled" ${!ch || ch.enabled ? 'checked' : ''}> <span>Send alerts to this channel</span></label>
         <div class="test-result" id="chan-test"></div>`,
       onOpen: (form) => {
         const typeOf = () => ch?.type || form.type.value;
@@ -344,13 +345,13 @@ export async function renderAlerts(root, ctx) {
         const btn = $('[data-act=test]', form);
         btn.addEventListener('click', async () => {
           const out = $('#chan-test', form);
-          out.innerHTML = '<span class="badge busy">sending</span>';
+          out.innerHTML = '<span class="badge busy">Sending</span>';
           btn.disabled = true;
           try {
             const r = await api('POST', '/alerts/channels/test', { id: ch?.id, type: typeOf(), config: readCfg(form, typeOf()) });
-            out.innerHTML = r.ok ? '<span class="badge ok">delivered</span> Check the destination for the test message.' : `<span class="badge err">failed</span> <span class="err-text">${esc(r.error)}</span>`;
+            out.innerHTML = r.ok ? '<span class="badge ok">Sent</span> Check that the test message arrived.' : `<span class="badge err">Failed</span> <span class="err-text">${esc(r.error)}</span>`;
           } catch (err) {
-            out.innerHTML = `<span class="badge err">failed</span> <span class="err-text">${esc(err.message)}</span>`;
+            out.innerHTML = `<span class="badge err">Failed</span> <span class="err-text">${esc(err.message)}</span>`;
           } finally { btn.disabled = false; }
         });
       },
@@ -378,7 +379,7 @@ export async function renderAlerts(root, ctx) {
         toast(r.ok ? `Test sent to ${ch.name}` : `${ch.name}: ${r.error}`, r.ok ? 'ok' : 'err', r.ok ? 3000 : 8000);
         await reloadChannels();
       }
-      if (b.dataset.act === 'delete' && await confirmModal('Delete channel', `Stop sending alerts to <b>${esc(ch.name)}</b>?`, 'Delete')) {
+      if (b.dataset.act === 'delete' && await confirmModal('Delete channel', `Delete <b>${esc(ch.name)}</b>? Alerts are no longer sent to it.`, 'Delete', { danger: true })) {
         await api('DELETE', `/alerts/channels/${ch.id}`);
         await reloadChannels();
       }
@@ -393,7 +394,7 @@ export async function renderAlerts(root, ctx) {
     try { await api('PUT', '/alerts/rules', rules); toast('Alert rules saved', 'ok'); } catch (ex) { err.textContent = ex.message; } finally { e.target.disabled = false; }
   });
   $('#hist-clear', root).addEventListener('click', async () => {
-    if (!(await confirmModal('Clear history', 'Remove all resolved alerts from the history?', 'Clear'))) return;
+    if (!(await confirmModal('Clear history', 'Delete all resolved alerts from the history?', 'Clear history', { danger: true }))) return;
     await api('POST', '/alerts/clear');
     refreshAlerts(ctx);
   });

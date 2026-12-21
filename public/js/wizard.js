@@ -2,7 +2,7 @@
 import { api } from './api.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const STEPS = ['Welcome', 'Pi-holes', 'Cluster', 'Sites', 'Backups', 'Done'];
+const STEPS = ['Start', 'Pi-holes', 'Cluster', 'Sites', 'Backups', 'Finish'];
 
 export function runWizard({ meta, toast, onDone }) {
   const W = { step: 0, instances: [], cluster: null, sites: [], backup: null };
@@ -17,13 +17,13 @@ export function runWizard({ meta, toast, onDone }) {
     onDone?.();
   };
 
-  const shell = (body, { next = 'Continue', back = true, skip = 'Skip this step', nextDisabled = false } = {}) => `
+  const shell = (body, { next = 'Next', back = true, skip = 'Skip', nextDisabled = false } = {}) => `
     <div class="wiz-card panel">
       <ol class="wiz-steps">${STEPS.map((s, i) => `<li class="${i < W.step ? 'done' : i === W.step ? 'now' : ''}"><i>${i < W.step ? '✓' : i + 1}</i><span>${s}</span></li>`).join('')}</ol>
       <div class="wiz-body">${body}</div>
       <div class="form-error" id="wiz-err"></div>
       <div class="wiz-actions">
-        ${back && W.step > 0 ? '<button class="btn ghost" data-w="back">← Back</button>' : ''}
+        ${back && W.step > 0 ? '<button class="btn ghost" data-w="back">Back</button>' : ''}
         <span class="spacer"></span>
         ${skip ? `<button class="btn ghost" data-w="skip">${esc(skip)}</button>` : ''}
         ${next ? `<button class="btn primary" data-w="next" ${nextDisabled ? 'disabled' : ''}>${esc(next)}</button>` : ''}
@@ -38,14 +38,14 @@ export function runWizard({ meta, toast, onDone }) {
     // 0. welcome
     () => ({
       html: shell(`
-        <div class="wiz-hero"><img src="/favicon.svg" alt=""><h2>Let's warm up your resolvers</h2>
-          <p class="muted">pi-warmer keeps a group of Pi-hole servers identical and shows their DNS traffic live. This takes about two minutes:</p></div>
+        <div class="wiz-hero"><img src="/favicon.svg" alt=""><h2>Set up pi-warmer</h2>
+          <p class="muted">pi-warmer keeps your Pi-hole servers in sync and shows their DNS traffic as it happens. Setup has four steps:</p></div>
         <ul class="wiz-list">
-          <li><b>Add your Pi-holes</b><span>Their address and web or app password (stored encrypted).</span></li>
-          <li><b>Group them into a cluster</b><span>One master holds the real configuration; the slaves copy it.</span></li>
-          <li><b>Map your sites</b><span>Name your networks (LAN, Wi-Fi, VPN…) to see where queries come from.</span></li>
-          <li><b>Schedule backups</b><span>Restore points for the master, so you can roll back and re-sync.</span></li>
-        </ul>`, { next: 'Start setup', skip: 'Skip setup', back: false }),
+          <li><b>Add your Pi-holes</b><span>Each one's address and web or app password. Passwords are stored encrypted.</span></li>
+          <li><b>Create a cluster</b><span>You make changes on the primary, and the replicas copy it.</span></li>
+          <li><b>Add sites</b><span>Name your networks, such as LAN, Wi-Fi or VPN, to see where queries come from.</span></li>
+          <li><b>Schedule backups</b><span>Back up the primary regularly, so you can undo a bad change.</span></li>
+        </ul>`, { next: 'Start', skip: 'Skip setup', back: false }),
       next: () => go(1),
       skip: () => finish(),
     }),
@@ -54,23 +54,23 @@ export function runWizard({ meta, toast, onDone }) {
     () => ({
       html: shell(`
         <h2>Add your Pi-holes</h2>
-        <p class="muted">Add every Pi-hole v6 server you want to manage. Test each one: syncing needs Teleporter access.</p>
+        <p class="muted">Add each Pi-hole v6 server you want to manage. pi-warmer tests the connection when you add it.</p>
         <form class="wiz-form" id="wiz-inst" novalidate>
           <div class="two">
             <label class="field"><span>Name</span><input type="text" name="name" placeholder="pihole-1" maxlength="64"></label>
             <label class="field"><span>Address</span><input type="text" name="url" placeholder="https://192.168.1.2"></label>
           </div>
           <div class="two">
-            <label class="field"><span>Password</span><input type="password" name="password" autocomplete="new-password" placeholder="web or app password"></label>
-            <label class="check wiz-tls"><input type="checkbox" name="verify_tls"><span>Verify TLS certificate<small>Leave off for Pi-hole's self-signed certificate.</small></span></label>
+            <label class="field"><span>Password</span><input type="password" name="password" autocomplete="new-password" placeholder="Web or app password"></label>
+            <label class="check wiz-tls"><input type="checkbox" name="verify_tls"><span>Verify TLS certificate<small>Leave this off if the Pi-hole uses its default self-signed certificate.</small></span></label>
           </div>
-          <div class="btn-row"><button type="button" class="btn" data-w="test">Test</button><button type="submit" class="btn primary">+ Add Pi-hole</button>
+          <div class="btn-row"><button type="button" class="btn" data-w="test">Test connection</button><button type="submit" class="btn">Add Pi-hole</button>
             <span class="small" id="wiz-test"></span></div>
-          <p class="hint">App passwords need <span class="mono">webserver.api.app_sudo = true</span> on the Pi-hole for backups and sync.</p>
+          <p class="hint">To use an app password, turn on <span class="mono">webserver.api.app_sudo</span> on the Pi-hole. Backups and sync need it.</p>
         </form>
-        <ul class="wiz-added">${W.instances.map((i) => `<li><span class="badge ${i.teleporter === false ? 'warn' : 'ok'}">${i.teleporter === false ? 'monitor only' : 'ready'}</span>
+        <ul class="wiz-added">${W.instances.map((i) => `<li><span class="badge ${i.teleporter === false ? 'warn' : 'ok'}">${i.teleporter === false ? 'Monitoring only' : 'Ready'}</span>
           <b>${esc(i.name)}</b> <span class="mono small dim">${esc(i.url)}</span>${i.version ? ` <span class="small muted">${esc(i.version)}</span>` : ''}</li>`).join('')
-          || '<li class="dim small">No Pi-holes added yet.</li>'}</ul>`,
+          || '<li class="dim small">No Pi-holes added</li>'}</ul>`,
       { nextDisabled: !W.instances.length, skip: W.instances.length ? null : 'Skip setup' }),
       next: () => go(2),
       skip: () => finish(),
@@ -79,11 +79,11 @@ export function runWizard({ meta, toast, onDone }) {
         const out = root.querySelector('#wiz-test');
         const vals = () => ({ name: form.name.value.trim(), url: form.url.value.trim(), password: form.password.value, verify_tls: form.verify_tls.checked });
         const test = async () => {
-          out.innerHTML = '<span class="badge busy">testing</span>';
+          out.innerHTML = '<span class="badge busy">Testing</span>';
           const r = await api('POST', '/instances/test', vals());
           out.innerHTML = r.ok
-            ? `<span class="badge ok">connected</span> ${esc(r.version)} · ${r.latencyMs} ms${r.teleporter.ok ? '' : ` <span class="err-text">Teleporter blocked: ${esc(r.teleporter.error)}</span>`}`
-            : `<span class="badge err">failed</span> <span class="err-text">${esc(r.error)}</span>`;
+            ? `<span class="badge ok">Connected</span> ${esc(r.version)} · ${r.latencyMs} ms${r.teleporter.ok ? '' : ` <span class="err-text">Teleporter isn't available: ${esc(r.teleporter.error)}</span>`}`
+            : `<span class="badge err">Failed</span> <span class="err-text">${esc(r.error)}</span>`;
           return r;
         };
         root.querySelector('[data-w=test]').addEventListener('click', () => test().catch((e) => err(e.message)));
@@ -91,10 +91,10 @@ export function runWizard({ meta, toast, onDone }) {
           e.preventDefault();
           err('');
           const v = vals();
-          if (!v.url) return err('Enter the Pi-hole address');
+          if (!v.url) return err("Enter the Pi-hole's address.");
           try {
             const r = await test();
-            if (!r.ok) return err(`Can't connect: ${r.error}. Fix the details and try again.`);
+            if (!r.ok) return err(`Can't connect: ${r.error}. Check the details and try again.`);
             if (!v.name) v.name = new URL(/^https?:/i.test(v.url) ? v.url : `http://${v.url}`).hostname;
             const inst = await api('POST', '/instances', v);
             W.instances.push({ ...inst, version: r.version, teleporter: r.teleporter.ok });
@@ -110,24 +110,24 @@ export function runWizard({ meta, toast, onDone }) {
       const one = W.instances.length < 2;
       if (W.cluster) {
         return {
-          html: shell(`<h2>Cluster created</h2><p class="muted"><b>${esc(W.cluster.name)}</b> is set up. You can change its master, slaves and sync settings any time from the Clusters page.</p>`, { skip: null }),
+          html: shell(`<h2>Cluster created</h2><p class="muted"><b>${esc(W.cluster.name)}</b> is ready. You can change its primary, replicas and sync settings on the Clusters page.</p>`, { skip: null }),
           next: () => go(3),
         };
       }
       return {
         html: shell(`
-          <h2>Group them into a cluster</h2>
-          <p class="muted">The <b>master</b> is where you make changes. pi-warmer copies its adlists, domains, clients and local DNS records to the <b>slaves</b>.
-          ${one ? '<br><span class="warn-text">With one Pi-hole there is nothing to sync yet, but a cluster still gives you scheduled backups. Add slaves later.</span>' : ''}</p>
+          <h2>Create a cluster</h2>
+          <p class="muted">You make changes on the <b>primary</b>. pi-warmer copies its adlists, domains, clients and local DNS records to the <b>replicas</b>.
+          ${one ? '<br><span class="warn-text">With one Pi-hole there\'s nothing to sync yet, but a cluster still gives you scheduled backups. You can add replicas later.</span>' : ''}</p>
           <form class="wiz-form" id="wiz-cl" novalidate>
             <div class="two">
               <label class="field"><span>Cluster name</span><input type="text" name="name" value="Home" maxlength="64"></label>
-              <label class="field"><span>Master</span><select name="master">${W.instances.map((i) => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
+              <label class="field"><span>Primary</span><select name="master">${W.instances.map((i) => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
             </div>
-            ${one ? '' : `<div class="field"><span class="lbl">Slaves</span><div id="wiz-slaves">${W.instances.map((i) => `<label class="check"><input type="checkbox" name="slave" value="${i.id}" checked> ${esc(i.name)}</label>`).join('')}</div></div>`}
-            <fieldset><legend>When slaves drift from the master</legend>
-              <label class="check"><input type="radio" name="mode" value="manual" checked><span>Tell me, and I'll sync<small>Recommended to start: drift is flagged and you press Sync.</small></span></label>
-              <label class="check"><input type="radio" name="mode" value="auto"><span>Fix it automatically<small>Slaves are re-synced from the master on a schedule.</small></span></label>
+            ${one ? '' : `<div class="field"><span class="lbl">Replicas</span><div id="wiz-slaves">${W.instances.map((i) => `<label class="check"><input type="checkbox" name="slave" value="${i.id}" checked> ${esc(i.name)}</label>`).join('')}</div></div>`}
+            <fieldset><legend>When a replica differs from the primary</legend>
+              <label class="check"><input type="radio" name="mode" value="manual" checked><span>Show the difference, and I'll sync<small>Recommended to start with.</small></span></label>
+              <label class="check"><input type="radio" name="mode" value="auto"><span>Sync automatically<small>pi-warmer copies the primary to the replica at the next check.</small></span></label>
             </fieldset>
           </form>`, { next: 'Create cluster' }),
         next: async () => {
@@ -161,19 +161,19 @@ export function runWizard({ meta, toast, onDone }) {
     // 3. sites
     () => ({
       html: shell(`
-        <h2>Map your sites <span class="dim small">(optional)</span></h2>
-        <p class="muted">Sites group your clients by network so the live view shows where queries come from. Anything you don't map is grouped by /24 automatically.</p>
-        <div class="wiz-disc" id="wiz-disc"><span class="dim small">Looking for active networks…</span></div>
+        <h2>Add sites <span class="dim small">(optional)</span></h2>
+        <p class="muted">Sites group clients by network, so the Network page shows where queries come from. Networks not in a site are grouped by /24.</p>
+        <div class="wiz-disc" id="wiz-disc"><span class="dim small">Finding active networks…</span></div>
         <form class="wiz-form" id="wiz-site" novalidate>
           <div class="two">
             <label class="field"><span>Site name</span><input type="text" name="name" placeholder="Home LAN" maxlength="64"></label>
             <label class="field"><span>Type</span><select name="kind">${Object.entries(meta.siteKinds).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select></label>
           </div>
           <label class="field"><span>Networks (one per line)</span><textarea name="subnets" rows="3" class="mono" placeholder="192.168.1.0/24"></textarea></label>
-          <button type="submit" class="btn">+ Add site</button>
+          <button type="submit" class="btn">Add site</button>
         </form>
         <ul class="wiz-added">${W.sites.map((s) => `<li><span class="badge plain info">${esc(meta.siteKinds[s.kind]?.label || s.kind)}</span> <b>${esc(s.name)}</b> <span class="mono small dim">${s.subnets.map(esc).join(', ')}</span></li>`).join('')}</ul>`,
-      { next: W.sites.length ? 'Continue' : 'Continue without sites', skip: null }),
+      { next: 'Next', skip: null }),
       next: () => go(4),
       mount: async () => {
         const form = root.querySelector('#wiz-site');
@@ -197,8 +197,8 @@ export function runWizard({ meta, toast, onDone }) {
           const used = new Set(W.sites.flatMap((s) => s.subnets));
           const found = (snap.discovered || []).filter((d) => !used.has(d.cidr)).slice(0, 12);
           box.innerHTML = found.length
-            ? `<span class="small muted">Seen on your Pi-holes (click to add):</span> ${found.map((d) => `<button type="button" class="chip-btn" data-cidr="${esc(d.cidr)}" title="${esc(d.top.map((c) => c.label).join(', '))}">${esc(d.cidr)} <span class="dim">${d.clientCount}</span></button>`).join('')}`
-            : '<span class="dim small">No client traffic seen yet. You can map networks later from the Clusters page.</span>';
+            ? `<span class="small muted">Networks your Pi-holes have seen (select to add):</span> ${found.map((d) => `<button type="button" class="chip-btn" data-cidr="${esc(d.cidr)}" title="${esc(d.top.map((c) => c.label).join(', '))}">${esc(d.cidr)} <span class="dim">${d.clientCount}</span></button>`).join('')}`
+            : '<span class="dim small">No client traffic yet. You can add sites later on the Clusters page.</span>';
           box.addEventListener('click', (e) => {
             const b = e.target.closest('[data-cidr]');
             if (!b) return;
@@ -214,22 +214,22 @@ export function runWizard({ meta, toast, onDone }) {
     () => {
       if (!W.cluster) {
         return {
-          html: shell(`<h2>Backups</h2><p class="muted">Scheduled backups belong to a cluster's master. You skipped creating a cluster, so set them up later from the <b>Backups</b> page. You can still back up any Pi-hole on demand.</p>`, { skip: null }),
+          html: shell(`<h2>Backups</h2><p class="muted">Scheduled backups are set per cluster, so you can set them up once you create one. You can back up any Pi-hole at any time on the <b>Backups</b> page.</p>`, { skip: null }),
           next: () => go(5),
         };
       }
       return {
         html: shell(`
           <h2>Schedule backups</h2>
-          <p class="muted">pi-warmer will save Teleporter snapshots of <b>${esc(W.masterName || 'the master')}</b>.
-          If a change goes wrong, restore a snapshot to the master and sync it to the slaves.</p>
+          <p class="muted">pi-warmer saves Teleporter backups of <b>${esc(W.masterName || 'the primary')}</b>.
+          If a change goes wrong, restore a backup to the primary and sync it to the replicas.</p>
           <form class="wiz-form" id="wiz-bk" novalidate>
             <div class="three">
-              <label class="field"><span>How often</span><select name="schedule"><option value="daily">Daily</option><option value="weekly" selected>Weekly</option><option value="fortnightly">Fortnightly</option><option value="off">Off</option></select></label>
-              <label class="field"><span>At</span><select name="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === 3 ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
+              <label class="field"><span>Schedule</span><select name="schedule"><option value="daily">Daily</option><option value="weekly" selected>Weekly</option><option value="fortnightly">Fortnightly</option><option value="off">Off</option></select></label>
+              <label class="field"><span>Time</span><select name="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === 3 ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
               <label class="field"><span>Keep</span><input type="number" name="keep" value="8" min="1" max="365"></label>
             </div>
-            <label class="check"><input type="checkbox" name="now" checked><span>Take a first backup right now<small>A known-good starting point.</small></span></label>
+            <label class="check"><input type="checkbox" name="now" checked><span>Back up now as well<small>Gives you a known good starting point.</small></span></label>
           </form>`, { next: 'Save' }),
         next: async () => {
           const form = root.querySelector('#wiz-bk');
@@ -242,7 +242,7 @@ export function runWizard({ meta, toast, onDone }) {
               root.querySelector('[data-w=next]').textContent = 'Backing up…';
               await api('POST', `/instances/${master.id}/backups`, { note: 'Initial backup (setup wizard)' })
                 .then(() => toast('First backup saved', 'ok'))
-                .catch((e) => toast(`First backup failed: ${e.message}`, 'err'));
+                .catch((e) => toast(`Couldn't take the first backup: ${e.message}`, 'err'));
             }
           }
           go(5);
@@ -254,13 +254,13 @@ export function runWizard({ meta, toast, onDone }) {
     // 5. done
     () => ({
       html: shell(`
-        <div class="wiz-hero"><img src="/favicon.svg" alt=""><h2>You're all set</h2></div>
+        <div class="wiz-hero"><img src="/favicon.svg" alt=""><h2>Setup complete</h2></div>
         <ul class="wiz-list">
-          <li><b>${W.instances.length} Pi-hole${W.instances.length === 1 ? '' : 's'}</b><span>being monitored</span></li>
-          <li><b>${W.cluster ? esc(W.cluster.name) : 'No cluster yet'}</b><span>${W.cluster ? 'checks for drift every 15 minutes' : 'create one from the Clusters page'}</span></li>
-          <li><b>${W.sites.length} site${W.sites.length === 1 ? '' : 's'}</b><span>mapped (unmapped networks appear under the cluster)</span></li>
-          <li><b>Backups</b><span>${W.backup && W.backup !== 'off' ? `${W.backup} snapshots of the master` : 'on demand from the Backups page'}</span></li>
-        </ul>`, { next: 'Open the network view', back: false, skip: null }),
+          <li><b>${W.instances.length} Pi-hole${W.instances.length === 1 ? '' : 's'}</b><span>Monitored</span></li>
+          <li><b>${W.cluster ? esc(W.cluster.name) : 'No cluster'}</b><span>${W.cluster ? 'Checked for differences every 15 minutes' : 'You can add one on the Clusters page'}</span></li>
+          <li><b>${W.sites.length} site${W.sites.length === 1 ? '' : 's'}</b><span>Other networks are grouped automatically</span></li>
+          <li><b>Backups</b><span>${W.backup && W.backup !== 'off' ? `${W.backup[0].toUpperCase()}${W.backup.slice(1)} backups of the primary` : 'Take them any time on the Backups page'}</span></li>
+        </ul>`, { next: 'Go to Network', back: false, skip: null }),
       next: () => finish('#/network'),
     }),
   ];

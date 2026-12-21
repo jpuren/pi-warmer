@@ -17,7 +17,7 @@ export async function api(method, path, body) {
   } catch {
     // Network failure: the pi-warmer server is down or unreachable.
     window.dispatchEvent(new CustomEvent('pw:network-error'));
-    throw new ApiError('Cannot reach the pi-warmer server', 0);
+    throw new ApiError("Can't reach the pi-warmer server", 0);
   }
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }

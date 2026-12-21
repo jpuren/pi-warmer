@@ -79,7 +79,7 @@ function resolveTarget({ clusterId, instanceId }) {
     if (!cluster) throw new HttpError(404, 'Cluster not found');
     const members = Instances.byCluster(clusterId).filter((i) => i.enabled);
     const master = members.find((m) => m.role === 'master');
-    if (!master) throw new HttpError(400, `${cluster.name} has no enabled master to edit`);
+    if (!master) throw new HttpError(400, `${cluster.name} has no enabled primary to edit`);
     return { cluster, master, slaves: members.filter((m) => m.role !== 'master') };
   }
   const inst = Instances.get(instanceId);

@@ -171,7 +171,7 @@ export async function checkDrift(clusterId) {
   const { cluster, master, slaves } = loadCluster(clusterId);
   st.lastCheck = Date.now();
   if (!master) {
-    st.error = 'No master assigned';
+    st.error = 'No primary assigned';
     st.drift = {};
     st.pair = null;
     st.checkedAt = Date.now();
@@ -183,7 +183,7 @@ export async function checkDrift(clusterId) {
     if (!pair) {
       st.pair = null;
     } else if (!pair.master) {
-      st.pair = { source: pair.source.name, parts: [], error: `${pair.source.name} has no enabled master` };
+      st.pair = { source: pair.source.name, parts: [], error: `${pair.source.name} has no enabled primary` };
     } else {
       try {
         const [sfp, bfp] = await Promise.all([fingerprint(clientFor(pair.master), pair.scope), fingerprint(clientFor(master), pair.scope)]);
@@ -204,7 +204,7 @@ export async function checkDrift(clusterId) {
     st.drift = drift;
     st.error = null;
   } catch (e) {
-    st.error = `Master unreachable: ${e.message}`;
+    st.error = `Can't reach the primary: ${e.message}`;
   }
   st.checkedAt = Date.now();
   emitStatus(clusterId);
@@ -301,7 +301,7 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
     const loaded = loadCluster(clusterId);
     cluster = loaded.cluster;
     const { master, slaves } = loaded;
-    if (!master) throw new Error('Cluster has no master');
+    if (!master) throw new Error('This cluster has no primary');
     const pair = loadPair(cluster);
     // A master on its own (no slaves, no pairing) is a valid cluster: nothing to do.
     detail.master = { id: master.id, name: master.name };
@@ -310,7 +310,7 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
     if (pair) {
       const p = (detail.pair = { source: pair.source.name, sourceMaster: pair.master?.name || null, name: master.name, status: 'in-sync', actions: [] });
       try {
-        if (!pair.master) throw new Error(`${pair.source.name} has no enabled master`);
+        if (!pair.master) throw new Error(`${pair.source.name} has no enabled primary`);
         if (!scopeParts(pair.scope).length) throw new Error('Pairing scope is empty - choose what to copy in the cluster settings');
         const src = await openSource(pair.master, pair.scope, clusterId);
         const res = await replicate(src, master, pair.scope, { clusterId, force });
