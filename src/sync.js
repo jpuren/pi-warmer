@@ -25,7 +25,10 @@ const emitStatus = (id) => bus.emit('cluster-status', { clusterId: id, ...public
 
 export function publicStatus(id) {
   const s = clusterStatus(id);
-  return { syncing: s.syncing, checkedAt: s.checkedAt, drift: s.drift, progress: s.progress, error: s.error };
+  // When the scheduler will next check (or auto-heal) this cluster.
+  const c = Clusters.get(id);
+  const nextCheckAt = c ? (s.lastCheck ? s.lastCheck + c.sync_interval * 60000 : schedulerStart) : null;
+  return { syncing: s.syncing, checkedAt: s.checkedAt, nextCheckAt, drift: s.drift, progress: s.progress, error: s.error };
 }
 
 export function isRunning(clusterId) {
@@ -311,7 +314,10 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
 // Every 30 s: run a drift check (manual clusters) or a drift-healing sync (auto
 // clusters) for each cluster whose interval has elapsed.
 let timer = null;
+let schedulerStart = null;
+
 export function startScheduler() {
+  schedulerStart = Date.now() + 4000;
   const tick = async () => {
     for (const c of Clusters.list()) {
       const st = clusterStatus(c.id);
@@ -323,7 +329,7 @@ export function startScheduler() {
     }
   };
   setTimeout(tick, 4000);
-  timer = setInterval(tick, 30000);
+  timer = setInterval(tick, 5000);
 }
 
 export function stopScheduler() {

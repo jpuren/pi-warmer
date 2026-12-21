@@ -49,6 +49,26 @@ function applyColors(root) {
   for (const el of $$('[data-color]', root)) el.style.setProperty('--c', el.dataset.color);
 }
 
+// Make a slave its cluster's master; the current master becomes a slave.
+async function promoteToMaster(id) {
+  const d = S.snapshot?.instances.find((i) => i.id === id);
+  const c = d && S.snapshot.clusters.find((x) => x.id === d.clusterId);
+  if (!c) return;
+  const old = S.snapshot.instances.find((i) => i.clusterId === c.id && i.role === 'master');
+  const drift = c.drift?.[id];
+  const msg = `<b>${esc(d.name)}</b> becomes the master of <b>${esc(c.name)}</b>${old ? `, and <b>${esc(old.name)}</b> becomes a slave` : ''}.
+    <br><br>From then on the other members are synced <i>from ${esc(d.name)}</i>${c.syncMode === 'auto' ? ', automatically on the next drift check' : ' when you next sync'}.
+    ${drift?.parts?.length ? `<br><br><span class="warn-text">${esc(d.name)} currently differs from ${esc(old?.name || 'the master')} (${esc(drift.parts.map(partLabel).join(', '))}). Its version will win and overwrite the others. If that isn't what you want, sync the cluster first.</span>` : ''}
+    ${!d.online ? '<br><br><span class="err-text">This Pi-hole is offline.</span>' : ''}`;
+  if (!(await confirmModal('Promote to master', msg, 'Promote'))) return;
+  try {
+    await api('PUT', `/instances/${id}`, { cluster_id: c.id, role: 'master' });
+    toast(`${d.name} is now the master of ${c.name}`, 'ok');
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
 // ------------------------------------------------------------------ cluster quick actions (network view)
 function clusterQuick(clusterId, focusId) {
   const c = S.snapshot?.clusters.find((x) => x.id === clusterId);
@@ -81,7 +101,7 @@ function clusterQuick(clusterId, focusId) {
     body: `<p class="muted">${summary}</p>
       <ul class="members">${rows}</ul>
       ${c.versions?.mixed?.length ? `<div class="upd-note warn"><b>Mixed Pi-hole versions</b><div class="small">${mixedText(c.versions).map(esc).join('<br>')}</div></div>` : ''}
-      <div class="small dim">Last checked ${ago(c.checkedAt)}${c.lastSyncAt ? ` · last sync ${ago(c.lastSyncAt)} (${esc(c.lastSyncStatus)})` : ''}</div>
+      <div class="small dim">Last checked ${ago(c.checkedAt)} · ${countdown(c.nextCheckAt, c.syncing)}${c.lastSyncAt ? ` · last sync ${ago(c.lastSyncAt)} (${esc(c.lastSyncStatus)})` : ''}</div>
       <div class="btn-row mt">
       <button type="button" class="btn primary" data-q="sync" ${canSync ? '' : 'disabled'}>Sync now</button>
       <button type="button" class="btn" data-q="force" ${canSync ? '' : 'disabled'} title="Push everything in scope, even if no drift is detected">Force push</button>
@@ -527,11 +547,13 @@ function renderSide() {
       <dt>Last seen</dt><dd>${ago(d.lastSeen)}</dd>
     </dl>
     <div class="btn-row">
+      ${d.role === 'slave' && cl ? '<button class="btn sm primary" data-act="promote">Promote to master</button>' : ''}
       <a class="btn sm" href="${esc(d.url)}/admin/" target="_blank" rel="noopener noreferrer">Open admin ↗</a>
       <a class="btn sm ghost" href="#/instances">Manage</a>
     </div>`;
   side.classList.add('open');
   $('[data-act=close]', side).addEventListener('click', () => selectInstance(null));
+  $('[data-act=promote]', side)?.addEventListener('click', () => promoteToMaster(d.id));
 }
 
 // ------------------------------------------------------------------ clusters view (cluster › sites › networks)
@@ -566,6 +588,19 @@ async function renderClusters(root) {
 }
 
 const liveCluster = (id) => S.snapshot?.clusters.find((c) => c.id === id);
+
+// "next check in 3:42", kept ticking by the 1 s timer below.
+function countdownText(at) {
+  const s = Math.round((at - Date.now()) / 1000);
+  if (s <= 0) return 'checking now…';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return `next check in ${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(sec).padStart(2, '0')}`;
+}
+const countdown = (at, syncing) => (syncing ? '<span class="countdown">syncing now…</span>'
+  : at ? `<span class="countdown" data-at="${at}">${countdownText(at)}</span>` : '');
+setInterval(() => {
+  for (const el of $$('.countdown[data-at]')) el.textContent = countdownText(Number(el.dataset.at));
+}, 1000);
 
 // ---- Pi-hole versions (read-only: updates are run on the host, not through the API)
 const UPDATE_HOW = 'Update on the Pi-hole host with "pihole -up", or pull the new image for Docker installs.';
@@ -667,6 +702,7 @@ function clusterBox(c, disc) {
       <span class="chev">▸</span>
       <div><h2>${esc(c.name)}</h2>
         <div class="cluster-meta">${c.sync_mode === 'auto' ? `Auto-heal every ${c.sync_interval} min` : `Manual · drift check every ${c.sync_interval} min`}
+          · ${countdown(live.nextCheckAt, syncing)}
           · ${c.members.length} resolver${c.members.length === 1 ? '' : 's'} · ${sites.length} site${sites.length === 1 ? '' : 's'}</div></div>
       <span class="spacer"></span>
       ${live.versions?.mixed?.length ? '<span class="badge warn plain" title="Members run different Pi-hole versions">mixed versions</span>' : ''}
@@ -901,13 +937,19 @@ function editCluster(c) {
     title: c ? `Edit cluster · ${c.name}` : 'New cluster',
     body, wide: true, submitLabel: c ? 'Save' : 'Create',
     onOpen: (form) => {
-      // A Pi-hole can't be master and slave at once
+      // A Pi-hole can't be master and slave at once. When the master changes,
+      // the former master stays in the cluster as a slave (ticked by default).
+      let prev = form.master_id.value;
       const sync = () => {
         const m = form.master_id.value;
         for (const cb of $$('input[name=slave]', form)) {
-          cb.disabled = cb.value === m;
-          if (cb.disabled) cb.checked = false;
+          const isMaster = cb.value === m;
+          if (prev && cb.value === prev && !isMaster) cb.checked = true;
+          cb.disabled = isMaster;
+          if (isMaster) cb.checked = false;
+          cb.closest('label').classList.toggle('is-master', isMaster);
         }
+        prev = m;
       };
       form.master_id.addEventListener('change', sync);
       sync();
