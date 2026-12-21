@@ -7,6 +7,7 @@ import { Clusters, Instances, Sites } from './store.js';
 import { parseIp, parseCidr, contains, autoSubnet } from './cidr.js';
 import { publicStatus } from './sync.js';
 import { analyseVersion, clusterVersions } from './versions.js';
+import { publicProbe } from './probe.js';
 
 const state = new Map(); // instanceId -> live state
 let lastSnapshot = null;
@@ -201,6 +202,7 @@ function buildSnapshot() {
       cached: s.cached || 0, forwarded: s.forwarded || 0, uniqueDomains: s.uniqueDomains || 0,
       activeClients: s.activeClients || 0, gravityDomains: s.gravityDomains || 0, gravityUpdated: s.gravityUpdated || null,
       blocking: s.blocking ?? null, version: s.version || null,
+      dns: i.enabled ? publicProbe(i.id) : null,
     };
   });
 

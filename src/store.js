@@ -41,6 +41,19 @@ export function normalizeScope(s) {
 const safeJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
 const toId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 
+// Optional DNS probe overrides: the address and port pi-warmer queries over plain DNS.
+function dnsHost(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  if (s.length > 253 || /[\s/]/.test(s)) throw new HttpError(400, 'DNS probe host must be a host name or IP address');
+  return s;
+}
+function dnsPort(v) {
+  if (v === undefined || v === null || v === '') return 53;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new HttpError(400, 'DNS probe port must be 1-65535');
+  return n;
+}
 function validateInstance(d, cur = {}) {
   const name = String(d.name ?? cur.name ?? '').trim();
   if (!name || name.length > 64) throw new HttpError(400, 'Name is required (max 64 characters)');
@@ -51,6 +64,8 @@ function validateInstance(d, cur = {}) {
     url,
     verify_tls: d.verify_tls === undefined ? !!cur.verify_tls : !!d.verify_tls,
     enabled: d.enabled === undefined ? (cur.enabled === undefined ? true : !!cur.enabled) : !!d.enabled,
+    dns_host: dnsHost(d.dns_host === undefined ? cur.dns_host : d.dns_host),
+    dns_port: dnsPort(d.dns_port === undefined ? cur.dns_port : d.dns_port),
   };
 }
 
@@ -62,8 +77,8 @@ export const Instances = {
   create(d) {
     const v = validateInstance(d);
     const pw = d.password ? encrypt(d.password) : null;
-    const r = db.prepare('INSERT INTO instances(name, url, password_enc, verify_tls, enabled, created_at) VALUES(?, ?, ?, ?, ?, ?)')
-      .run(v.name, v.url, pw, v.verify_tls ? 1 : 0, v.enabled ? 1 : 0, Date.now());
+    const r = db.prepare('INSERT INTO instances(name, url, password_enc, verify_tls, enabled, dns_host, dns_port, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(v.name, v.url, pw, v.verify_tls ? 1 : 0, v.enabled ? 1 : 0, v.dns_host, v.dns_port, Date.now());
     return this.get(Number(r.lastInsertRowid));
   },
 
@@ -88,8 +103,8 @@ export const Instances = {
     let pw = cur.password_enc;
     if (d.clear_password) pw = null;
     else if (typeof d.password === 'string' && d.password !== '') pw = encrypt(d.password);
-    db.prepare('UPDATE instances SET name = ?, url = ?, password_enc = ?, verify_tls = ?, enabled = ? WHERE id = ?')
-      .run(v.name, v.url, pw, v.verify_tls ? 1 : 0, v.enabled ? 1 : 0, id);
+    db.prepare('UPDATE instances SET name = ?, url = ?, password_enc = ?, verify_tls = ?, enabled = ?, dns_host = ?, dns_port = ? WHERE id = ?')
+      .run(v.name, v.url, pw, v.verify_tls ? 1 : 0, v.enabled ? 1 : 0, v.dns_host, v.dns_port, id);
     return this.get(id);
   },
 

@@ -11,6 +11,7 @@ import { syncCluster, checkDrift, publicStatus, forgetCluster, isRunning } from 
 import { getSnapshot, refreshSnapshot, forgetInstance } from './monitor.js';
 import { listBackups, getBackup, backupFile, updateBackup, deleteBackup, removeBackups } from './backups.js';
 import { backupInstance, restoreBackup, currentSummaries, nextBackupAt } from './backup-jobs.js';
+import { probeSettings, probeInstance, forgetProbe } from './probe.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -63,6 +64,7 @@ export function buildRouter() {
   r.on('GET', '/api/settings', () => ({
     poll_interval: getSetting('poll_interval', 5),
     backup_retention: getSetting('backup_retention', 10),
+    ...probeSettings(),
   }));
 
   r.on('PUT', '/api/settings', async ({ req }) => {
@@ -77,6 +79,17 @@ export function buildRouter() {
       const v = Number(d.backup_retention);
       if (!Number.isInteger(v) || v < 1 || v > 100) throw new HttpError(400, 'Backup retention must be 1-100');
       setSetting('backup_retention', v);
+    }
+    if (d.probe_enabled !== undefined) setSetting('probe_enabled', !!d.probe_enabled);
+    if (d.probe_interval !== undefined) {
+      const v = Number(d.probe_interval);
+      if (!Number.isInteger(v) || v < 10 || v > 300) throw new HttpError(400, 'DNS probe interval must be 10-300 seconds');
+      setSetting('probe_interval', v);
+    }
+    if (d.probe_domain !== undefined) {
+      const v = String(d.probe_domain).trim().toLowerCase();
+      if (!/^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(v)) throw new HttpError(400, 'DNS probe name must be a domain such as example.com');
+      setSetting('probe_domain', v);
     }
     return { ok: true };
   });
@@ -132,6 +145,7 @@ export function buildRouter() {
     Instances.remove(id);
     dropClient(id);
     forgetInstance(id);
+    forgetProbe(id);
     removeBackups(id);
     refreshSnapshot();
     return { ok: true };
@@ -284,6 +298,14 @@ export function buildRouter() {
     return { ok: true };
   });
 
+  // ---------- DNS probe ----------
+  r.on('POST', '/api/instances/:id/probe', async ({ params }) => {
+    const inst = Instances.get(idParam(params.id));
+    if (!inst) throw new HttpError(404, 'Instance not found');
+    const p = await probeInstance(inst);
+    refreshSnapshot();
+    return p;
+  });
   // ---------- sync log ----------
   r.on('GET', '/api/sync-log', ({ query }) => SyncLog.list({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,

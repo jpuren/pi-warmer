@@ -544,6 +544,7 @@ function renderSide() {
       ${d.version?.docker ? `<dt>Docker image</dt><dd>${esc(d.version.docker.local)}${d.version.docker.update ? ` <span class="upd-text">→ ${esc(d.version.docker.remote)}</span>` : ''}</dd>` : ''}
       ${['core', 'web', 'ftl'].map((k) => { const c = d.version?.[k]; return `<dt>${c?.label || k.toUpperCase()}</dt><dd>${esc(c?.local || '—')}${c?.update && !d.version.docker ? ` <span class="upd-text">→ ${esc(c.remote)}</span>` : ''}</dd>`; }).join('')}
       <dt>API latency</dt><dd>${d.latencyMs ?? '—'} ms</dd>
+      ${dnsRows(d)}
       <dt>Last seen</dt><dd>${ago(d.lastSeen)}</dd>
     </dl>
     <div class="btn-row">
@@ -1025,6 +1026,20 @@ function drawInstances() {
   updateInstanceStatus();
 }
 
+// DNS probe summary shown beside an instance's status.
+function dnsBadge(d) {
+  const p = d.dns;
+  if (!p) return '';
+  if (!p.ok) return ` <span class="badge err plain">DNS: ${esc(p.error)}</span>`;
+  const up = p.upstream && !p.upstream.ok ? ` <span class="badge warn plain">upstream: ${esc(p.upstream.error)}</span>` : '';
+  return ` <span class="dim small">· DNS ${p.ms} ms</span>${up}`;
+}
+function dnsRows(d) {
+  const p = d.dns;
+  if (!p) return '<dt>DNS probe</dt><dd class="dim">not run yet</dd>';
+  return `<dt>DNS probe</dt><dd>${p.ok ? `answers in ${p.ms} ms` : `<span class="err-text">${esc(p.error)}</span>`} <span class="dim small">${ago(p.at)}</span></dd>
+    ${p.upstream ? `<dt>New lookups</dt><dd>${p.upstream.ok ? `${p.upstream.ms} ms` : `<span class="err-text">${esc(p.upstream.error)}</span>`}</dd>` : ''}`;
+}
 function updateInstanceStatus() {
   for (const tr of $$('#inst-body tr[data-inst]')) {
     const d = S.snapshot?.instances.find((i) => i.id === Number(tr.dataset.inst));
@@ -1071,6 +1086,13 @@ function editInstance(inst) {
     <label class="check"><input type="checkbox" name="verify_tls" ${inst?.verify_tls ? 'checked' : ''}>
       <span>Verify TLS certificate<small>Leave off for Pi-hole's default self-signed certificate.</small></span></label>
     <label class="check"><input type="checkbox" name="enabled" ${!inst || inst.enabled ? 'checked' : ''}> Enabled (poll and sync)</label>
+    <fieldset><legend>DNS probe</legend>
+      <div class="two">
+        <label class="field"><span>DNS address</span><input type="text" name="dns_host" value="${esc(inst?.dns_host || '')}" placeholder="same as the URL host"></label>
+        <label class="field"><span>DNS port</span><input type="number" name="dns_port" min="1" max="65535" value="${inst?.dns_port || 53}"></label>
+      </div>
+      <div class="hint">pi-warmer asks this address a real DNS question to check the Pi-hole answers, not just its API. Change it only if DNS listens elsewhere.</div>
+    </fieldset>
     <fieldset><legend>Cluster</legend>
       <div class="two">
         <label class="field"><span>Member of</span><select name="cluster_id">
@@ -1130,6 +1152,8 @@ function editInstance(inst) {
         password: form.password.value,
         verify_tls: form.verify_tls.checked,
         enabled: form.enabled.checked,
+        dns_host: form.dns_host.value,
+        dns_port: form.dns_port.value ? Number(form.dns_port.value) : 53,
         clear_password: form.clear_password?.checked || false,
         cluster_id: form.cluster_id.value ? Number(form.cluster_id.value) : null,
         role: form.role.value,
@@ -1485,6 +1509,11 @@ async function renderSettings(root) {
           <h3>Monitoring</h3>
           <label class="field"><span>Poll interval (seconds)</span><input type="number" name="poll_interval" min="2" max="300" value="${settings.poll_interval}"></label>
           <label class="field"><span>Automatic safety backups kept per instance</span><input type="number" name="backup_retention" min="1" max="100" value="${settings.backup_retention}"></label>
+          <h3>DNS probes</h3>
+          <label class="check"><input type="checkbox" name="probe_enabled" ${settings.probe_enabled ? 'checked' : ''}> Ask each Pi-hole a real DNS question</label>
+          <label class="field"><span>Probe every (seconds)</span><input type="number" name="probe_interval" min="10" max="300" value="${settings.probe_interval}"></label>
+          <label class="field"><span>Name to look up</span><input type="text" name="probe_domain" value="${esc(settings.probe_domain)}">
+            <div class="hint">A name every resolver can answer. A second, unique sub-name is also asked each time to test the upstream path.</div></label>
           <div class="form-error"></div>
           <button class="btn primary" type="submit">Save</button>
         </form>
@@ -1515,7 +1544,10 @@ async function renderSettings(root) {
   };
   $('[data-act=wizard]', root).addEventListener('click', startWizard);
   bind('#f-settings', async (f) => {
-    await api('PUT', '/settings', { poll_interval: Number(f.poll_interval.value), backup_retention: Number(f.backup_retention.value) });
+    await api('PUT', '/settings', {
+      poll_interval: Number(f.poll_interval.value), backup_retention: Number(f.backup_retention.value),
+      probe_enabled: f.probe_enabled.checked, probe_interval: Number(f.probe_interval.value), probe_domain: f.probe_domain.value,
+    });
     toast('Settings saved', 'ok');
   });
   bind('#f-password', async (f) => {

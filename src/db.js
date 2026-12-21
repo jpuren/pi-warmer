@@ -108,6 +108,40 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS backups_instance ON backups(instance_id, created_at DESC);
 `);
 
+// DNS probes (pi-warmer asks each Pi-hole to resolve a name over plain DNS) and alerting.
+for (const [col, def] of [
+  ['dns_host', 'TEXT'],
+  ['dns_port', 'INTEGER NOT NULL DEFAULT 53'],
+]) {
+  if (!hasColumn('instances', col)) db.exec(`ALTER TABLE instances ADD COLUMN ${col} ${def}`);
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS alert_channels (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    config_enc TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    instance_id INTEGER,
+    cluster_id INTEGER,
+    opened_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS alerts_key ON alerts(key, resolved_at);
+  CREATE INDEX IF NOT EXISTS alerts_opened ON alerts(opened_at DESC);
+`);
+
 export function getSetting(key, fallback) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   if (!row) return fallback;
