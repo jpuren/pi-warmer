@@ -870,15 +870,27 @@ export class Topology {
       else if (!cl.pair) { col = C.grey; alpha = 0.4; }
       if (phase) { col = hexRgb(cl.color); alpha = 1; speed = 60; label = 'PAIR SYNC'; }
 
-      const x0 = a.x - a.r * 0.9 - 2, x1 = b.x - b.r * 0.9 - 2;
-      const apex = a.x - zoneW / 2 - 16 - (this.pairArcs.indexOf(arc) % 3) * 6;
-      const cxp = 2 * apex - (x0 + x1) / 2;
+      // anchor dots sit on the left edge of each cluster box, level with its master
+      const ex = a.x - zoneW / 2;
+      const bulge = 30 + (this.pairArcs.indexOf(arc) % 3) * 8;
+      const apex = ex - bulge;
+      const cxp = 2 * apex - ex;
       const cy = (a.y + b.y) / 2;
+
+      // thin inner leads: box edge -> master
+      ctx.strokeStyle = rgba(col, alpha * 0.8);
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(ex, a.y); ctx.lineTo(a.x - a.r - 6, a.y);
+      ctx.moveTo(ex, b.y); ctx.lineTo(b.x - b.r - 6, b.y);
+      ctx.stroke();
+
+      // outer link between the two boxes
       ctx.setLineDash([7, 5]);
       ctx.lineDashOffset = this.reduceMotion ? 0 : -this.t * speed;
       ctx.beginPath();
-      ctx.moveTo(x0, a.y);
-      ctx.quadraticCurveTo(cxp, cy, x1, b.y);
+      ctx.moveTo(ex, a.y);
+      ctx.quadraticCurveTo(cxp, cy, ex, b.y);
       if (this.quality) {
         ctx.strokeStyle = rgba(col, alpha * 0.3);
         ctx.lineWidth = 6;
@@ -889,13 +901,19 @@ export class Topology {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // arrowhead at the paired master, along the curve's end tangent
-      const ang = Math.atan2(b.y - cy, x1 - cxp);
+      // dots on the box edges; arrowhead into the paired cluster's dot
+      for (const y of [a.y, b.y]) {
+        ctx.fillStyle = rgba(col, 1);
+        ctx.beginPath(); ctx.arc(ex, y, 3.2, 0, Math.PI * 2); ctx.fill();
+        glow(ctx, col, ex, y, 9, 0.6);
+      }
+      const ang = Math.atan2(b.y - cy, ex - cxp);
+      const hx = ex - 5 * Math.cos(ang), hy = b.y - 5 * Math.sin(ang);
       ctx.fillStyle = rgba(col, Math.min(1, alpha + 0.1));
       ctx.beginPath();
-      ctx.moveTo(x1, b.y);
-      ctx.lineTo(x1 - 9 * Math.cos(ang - 0.4), b.y - 9 * Math.sin(ang - 0.4));
-      ctx.lineTo(x1 - 9 * Math.cos(ang + 0.4), b.y - 9 * Math.sin(ang + 0.4));
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx - 9 * Math.cos(ang - 0.4), hy - 9 * Math.sin(ang - 0.4));
+      ctx.lineTo(hx - 9 * Math.cos(ang + 0.4), hy - 9 * Math.sin(ang + 0.4));
       ctx.closePath();
       ctx.fill();
 
@@ -903,21 +921,22 @@ export class Topology {
         for (let j = 0; j < 3; j++) {
           const t = (this.t * (phase ? 0.6 : 0.2) + j / 3) % 1;
           const u = 1 - t;
-          glow(ctx, col, u * u * x0 + 2 * u * t * cxp + t * t * x1, u * u * a.y + 2 * u * t * cy + t * t * b.y, phase ? 9 : 6, phase ? 1 : 0.7, true);
+          glow(ctx, col, u * u * ex + 2 * u * t * cxp + t * t * ex, u * u * a.y + 2 * u * t * cy + t * t * b.y, phase ? 9 : 6, phase ? 1 : 0.7, true);
         }
       }
 
-      const mx = 0.25 * x0 + 0.5 * cxp + 0.25 * x1, my = cy;
+      // label sits to the left of the curve, outside the boxes
+      const lx = apex - 8;
       ctx.globalCompositeOperation = 'source-over';
       ctx.font = `700 8.5px ${FONT}`;
       spacing(ctx, 1.5);
-      ctx.textAlign = 'center';
+      ctx.textAlign = 'right';
       const w = ctx.measureText(label).width + 10;
       ctx.fillStyle = 'rgba(4,8,16,0.88)';
-      ctx.fillRect(mx - w / 2, my - 7, w, 13);
-      this.hotspots.push({ cluster: cl, x0: mx - w / 2 - 4, x1: mx + w / 2 + 4, y0: my - 10, y1: my + 9 });
+      ctx.fillRect(lx - w + 5, cy - 7, w, 13);
+      this.hotspots.push({ cluster: cl, x0: lx - w, x1: lx + 4, y0: cy - 10, y1: cy + 9 });
       ctx.fillStyle = rgba(col, 1);
-      ctx.fillText(label, mx, my + 3);
+      ctx.fillText(label, lx, cy + 3);
       spacing(ctx, 0);
       ctx.globalCompositeOperation = 'lighter';
     }
