@@ -95,6 +95,7 @@ export function buildRouter() {
     }
     if (d.probe_enabled !== undefined) setSetting('probe_enabled', !!d.probe_enabled);
     if (d.update_auto_check !== undefined) setSetting('update_auto_check', !!d.update_auto_check);
+    if (d.update_auto_install !== undefined) setSetting('update_auto_install', !!d.update_auto_install);
     if (d.probe_interval !== undefined) {
       const v = Number(d.probe_interval);
       if (!Number.isInteger(v) || v < 10 || v > 300) throw new HttpError(400, 'DNS probe interval must be 10-300 seconds');
@@ -117,9 +118,7 @@ export function buildRouter() {
   });
 
   r.on('POST', '/api/update/apply', ({ session }) => {
-    // A restart in the middle of a sync could leave a slave half-imported.
-    const syncing = Clusters.list().filter((c) => isRunning(c.id)).map((c) => c.name);
-    requestUpdate({ username: session.username, busy: syncing.length ? `Wait for the sync of ${syncing.join(', ')} to finish` : null });
+    requestUpdate({ username: session.username });
     return updateState();
   });
 

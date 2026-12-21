@@ -15,6 +15,12 @@
 // Before asking, we snapshot the database into <data>/update-backups/. If the
 // new version doesn't come up, the updater puts the previous commit back and
 // restores that snapshot, in case the new version had already changed the schema.
+//
+// Automatic installs are opt-in (update_auto_install). When on, the hourly tick
+// requests the update itself once a check finds one, waiting for running syncs
+// to finish. It never replaces local changes (a diverged checkout). A version
+// that was rolled back is not tried again automatically: a newer commit, or a
+// click on Update now, is needed. After any failure it waits a day.
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
@@ -22,6 +28,8 @@ import { db, getSetting, setSetting } from './db.js';
 import { rawRequest } from './pihole.js';
 import { bus } from './events.js';
 import { HttpError } from './http.js';
+import { Clusters } from './store.js';
+import { isRunning as syncRunning } from './sync.js';
 
 const DEFAULT_REPO = { owner: 'jpuren', repo: 'pi-warmer' };
 const CHECK_EVERY_MS = 24 * 3600 * 1000;
@@ -179,8 +187,15 @@ function backupDatabase(sha) {
   return file;
 }
 
+// Why an update shouldn't start right now, or null. A restart in the middle of a
+// sync could leave a replica half-imported.
+export function updateBlocker() {
+  const syncing = Clusters.list().filter((c) => syncRunning(c.id)).map((c) => c.name);
+  return syncing.length ? `Wait for the sync of ${syncing.join(', ')} to finish` : null;
+}
+
 // Ask the root updater to update to the latest commit on our branch.
-export function requestUpdate({ username, busy }) {
+export function requestUpdate({ username, busy = updateBlocker() } = {}) {
   if (updaterMode() !== 'systemd') throw new HttpError(400, 'One-click updates need the systemd updater. Run the install script once to set it up.');
   if (isRunning(updaterStatus())) throw new HttpError(409, 'An update is already running');
   if (busy) throw new HttpError(409, busy);
@@ -213,23 +228,44 @@ export function updateState() {
     mode: updaterMode(),
     appDir: config.root,
     autoCheck: getSetting('update_auto_check', true),
+    autoInstall: getSetting('update_auto_install', false),
     check: lastCheck(),
     pending: pendingRequest(),
     status: updaterStatus(),
   };
 }
 
-let timer = null;
-function tick() {
-  if (!getSetting('update_auto_check', true)) return;
+// Request the update found by the last check, if automatic installs are on and
+// nothing stands in the way. Quietly does nothing otherwise; the next tick retries.
+function autoInstall() {
+  if (!getSetting('update_auto_install', false) || updaterMode() !== 'systemd') return;
   const c = lastCheck();
-  if (!c || Date.now() - c.checked_at >= CHECK_EVERY_MS) checkForUpdate().catch(() => {});
+  if (!c?.available || !c.latest || c.diverged) return;
+  const st = updaterStatus();
+  if (isRunning(st) || pendingRequest() || updateBlocker()) return;
+  // Don't loop on a version that already failed to start, and after a failed
+  // download wait a day before trying again.
+  if ((st?.state === 'failed' || st?.state === 'rolled-back') && (st.to === c.latest || Date.now() - (st.finished_at || 0) < CHECK_EVERY_MS)) return;
+  try {
+    requestUpdate({ username: 'automatic' });
+  } catch (e) {
+    console.error(`automatic update not requested: ${e.message}`);
+  }
+}
+
+let timer = null;
+async function tick() {
+  if (getSetting('update_auto_check', true) || getSetting('update_auto_install', false)) {
+    const c = lastCheck();
+    if (!c || Date.now() - c.checked_at >= CHECK_EVERY_MS) await checkForUpdate().catch(() => {});
+  }
+  autoInstall();
 }
 
 export function startUpdateChecker() {
   stopUpdateChecker();
   // First look shortly after start-up, then hourly ticks that check once a day.
-  timer = setTimeout(function loop() { tick(); timer = setTimeout(loop, 3600 * 1000); }, 30 * 1000);
+  timer = setTimeout(function loop() { tick().catch(() => {}); timer = setTimeout(loop, 3600 * 1000); }, 30 * 1000);
 }
 
 export function stopUpdateChecker() {

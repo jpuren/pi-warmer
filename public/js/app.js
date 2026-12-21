@@ -1751,6 +1751,8 @@ function drawUpdates(el, u) {
     ${status}
     ${updating(u) ? '' : lastUpdateLine(u.status)}
     <label class="check"><input type="checkbox" data-act="auto" ${u.autoCheck ? 'checked' : ''}> Check GitHub for updates once a day</label>
+    ${u.mode === 'systemd' ? `<label class="check"><input type="checkbox" data-act="auto-install" ${u.autoInstall ? 'checked' : ''}> Install updates automatically</label>
+    <p class="dim small">pi-warmer installs an update within an hour of finding it, once no sync is running. A version that fails to start is not tried again, and a copy with local changes is never updated automatically.</p>` : ''}
     <div class="form-error"></div>
     <div class="upd-actions">
       ${canApply ? '<button class="btn primary" data-act="apply">Update now</button>' : ''}
@@ -1778,6 +1780,9 @@ function drawUpdates(el, u) {
   act('cancel', async () => drawUpdates(el, await api('DELETE', '/update/request')));
   $('[data-act=auto]', el).addEventListener('change', async (e) => {
     try { await api('PUT', '/settings', { update_auto_check: e.target.checked }); } catch (x) { err.textContent = x.message; }
+  });
+  $('[data-act=auto-install]', el)?.addEventListener('change', async (e) => {
+    try { await api('PUT', '/settings', { update_auto_install: e.target.checked }); } catch (x) { err.textContent = x.message; e.target.checked = !e.target.checked; }
   });
   if (updating(u)) watchUpdate(el, u.pending?.requested_at || u.status.started_at);
 }
