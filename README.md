@@ -193,7 +193,7 @@ A problem must last for the rule's delay before an alert opens, and must be gone
 | Pi-hole unreachable | critical | The API doesn't answer. |
 | Refusing queries | critical | Most new queries get a REFUSED reply, usually from overload or rate limiting. |
 | DNS not answering | critical | The API works, but the DNS probe gets no answer. |
-| Client rate-limited | warning | A few clients get REFUSED while the Pi-hole answers others. |
+| Client rate-limited | warning | Pi-hole's rate limit (`dns.rateLimit`) is refusing a client, or a few clients get REFUSED while the Pi-hole answers others. |
 | Upstream resolution failing | warning | Cached names resolve, but new lookups fail. |
 | Sync problem | warning | A replica (or a paired primary) couldn't be synced, or its primary couldn't be read. Clusters with nothing to sync never raise it. |
 | Cluster drift | warning | A replica, or a paired primary, differs from its source. |
@@ -206,6 +206,8 @@ A problem must last for the rule's delay before an alert opens, and must be gone
 | Update available | info | A newer Pi-hole release exists. |
 
 **Refused queries.** Pi-hole keeps only running totals of reply types, so pi-warmer measures how fast the REFUSED total grows compared with all new queries over one minute. If it grows fast, pi-warmer reads the recent REFUSED entries from the query log to see which clients are affected. If one client accounts for nearly all of them and the DNS probe still works, pi-warmer reports that client as rate-limited. Otherwise it reports that the Pi-hole is refusing queries, and the Pi-hole turns red in the network view. pi-warmer reads the query log only while refusals are happening.
+
+**Rate limiting.** Pi-hole refuses queries from a client that exceeds its rate limit (`dns.rateLimit`, 1000 queries per 60 seconds by default) before it records them, so they never appear in the counters or the query log. Pi-hole notes in its own log (FTL.log) when a limit starts, every interval it continues, and when it ends. pi-warmer reads that log through the API every 10 seconds and raises **Client rate-limited** for as long as the limit lasts.
 
 **Channels.** pi-warmer can send alerts to ntfy, Discord, Slack (and compatible services such as Mattermost), Microsoft Teams (Workflows webhook, sent as an Adaptive Card), or any URL that accepts a JSON POST. It encrypts webhook URLs and tokens and never sends them back to the browser. Use **Send test** to check a channel.
 

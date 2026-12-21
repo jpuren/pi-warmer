@@ -121,17 +121,19 @@ function makeNode(i) {
   return n;
 }
 
+function ftlLog(n, message) {
+  n.ftlLog ||= [];
+  n.ftlNext ||= 0;
+  n.ftlLog.push({ id: n.ftlNext++, timestamp: Date.now() / 1000, message });
+  if (n.ftlLog.length > 200) n.ftlLog.shift();
+}
+
 function advance(n, seconds) {
   n.refused ??= 0;
   if (n.refuseMode) {
     // A flood: far more queries than normal, nearly all refused.
     const flood = n.base * 40 * seconds;
     n.total += flood; n.refused += flood * 0.9; n.forwarded += flood * 0.1;
-  }
-  if (n.throttleMode) {
-    // One client hammering the Pi-hole and getting rate limited (REFUSED); everyone else is fine.
-    const flood = 8 * seconds;
-    n.total += flood; n.refused += flood;
   }
   const q = n.qps * seconds;
   const blocked = q * n.blockedRatio;
@@ -191,7 +193,14 @@ function makeServer(n, port) {
     const chaos = /^\/__(refuse|dns|throttle)\/(on|off)$/.exec(p);
     if (chaos) {
       if (chaos[1] === 'refuse') n.refuseMode = chaos[2] === 'on';
-      else if (chaos[1] === 'throttle') n.throttleMode = chaos[2] === 'on';
+      else if (chaos[1] === 'throttle') {
+        // One client hammering the Pi-hole and rate limited. Like real FTL, the refused
+        // queries never reach the counters or query log: only FTL's log says so.
+        const on = chaos[2] === 'on';
+        if (on && !n.throttleMode) { ftlLog(n, 'Rate-limiting 192.168.1.50 for at least 60 seconds'); n.throttleAt = Date.now(); }
+        if (!on && n.throttleMode) ftlLog(n, 'Ending rate-limitation of 192.168.1.50');
+        n.throttleMode = on;
+      }
       else n.dnsOff = chaos[2] === 'off';
       console.log(`[${n.name}] ${chaos[1]} ${chaos[2]}`);
       return send(res, 200, { ok: true, refuseMode: !!n.refuseMode, dnsOff: !!n.dnsOff });
@@ -262,9 +271,17 @@ function makeServer(n, port) {
         const len = Math.min(200, Number(url.searchParams.get('length')) || 100);
         const mk = (ip, name) => ({ time: now(), type: 'A', domain: 'flood.example.net', client: { ip, name }, reply: { type: 'REFUSED', time: 1 }, status: 'UNKNOWN' });
         const out = [];
-        if (n.throttleMode) for (let k = 0; k < len; k++) out.push(mk('192.168.1.50', 'xbox'));
         if (n.refuseMode) for (let k = 0; k < len; k++) { const [ip, name] = CLIENTS[k % 6]; out.push(mk(ip, name)); }
         return send(res, 200, { queries: out.slice(0, len), cursor: 0, recordsTotal: out.length, took: 0.002 });
+      }
+      case 'GET /api/logs/ftl': {
+        while (n.throttleMode && Date.now() - n.throttleAt >= 60000) {
+          n.throttleAt += 60000;
+          ftlLog(n, `Still rate-limiting 192.168.1.50 as it made additional ${Math.round(rand(4000, 6000))} queries`);
+        }
+        const from = Number(url.searchParams.get('nextID')) || 0;
+        const log = (n.ftlLog || []).filter((l) => l.id >= from).map(({ timestamp, message }) => ({ timestamp, message, prio: 'INFO' }));
+        return send(res, 200, { log, nextID: n.ftlNext || 0, pid: n.pid ||= Math.floor(rand(1000, 9000)), file: '/var/log/pihole/FTL.log', took: 0.001 });
       }
       case 'GET /api/dns/blocking':
         return send(res, 200, { blocking: 'enabled', timer: null, took: 0.001 });

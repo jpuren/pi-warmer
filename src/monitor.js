@@ -63,16 +63,75 @@ async function refusedClients(c, now) {
   }
 }
 
+// Rate limiting (dns.rateLimit) is invisible to the counters and the query log:
+// FTL refuses a limited client's queries before recording them. The only trace
+// is FTL's own log, which says when a limit starts, every interval it continues,
+// and when it ends. pi-warmer tails that log through /api/logs/ftl.
+const RATE_LOG_EVERY_MS = 10000;
+const RATE_START = /^Rate-limiting (\S+) for at least (\d+) seconds?/;
+const RATE_STILL = /^Still rate-limiting (\S+) as it made additional (\d+) queries/;
+const RATE_END = /^Ending rate-limitation of (\S+)/;
+
+async function trackRateLimits(s, c, now) {
+  const rl = (s.rateLimit ||= { cursor: null, pid: null, interval: 60, clients: new Map(), at: 0 });
+  if (now - rl.at >= RATE_LOG_EVERY_MS) {
+    rl.at = now;
+    try {
+      if (!rl.cfgAt || now - rl.cfgAt > 10 * 60 * 1000) {
+        const cfg = await c.get('/api/config/dns/rateLimit').catch(() => null);
+        const iv = Number(cfg?.config?.dns?.rateLimit?.interval);
+        if (iv > 0) rl.interval = iv;
+        rl.cfgAt = now;
+      }
+      let res = await c.get(`/api/logs/ftl${rl.cursor != null ? `?nextID=${rl.cursor}` : ''}`, { timeout: 8000 });
+      // FTL restarted (new pid, or the cursor is past the end): its limits are gone, start over.
+      if (rl.pid != null && res?.pid !== rl.pid) {
+        rl.clients.clear();
+        if (rl.cursor != null) res = await c.get('/api/logs/ftl', { timeout: 8000 });
+      }
+      rl.pid = res?.pid ?? null;
+      if (Number.isFinite(res?.nextID)) rl.cursor = res.nextID;
+      for (const line of res?.log || []) {
+        const msg = String(line.message || '');
+        const t = Number(line.timestamp) * 1000 || now;
+        let m;
+        if ((m = RATE_START.exec(msg))) {
+          rl.clients.set(m[1], { ip: m[1], since: t, seen: t, perInterval: null });
+        } else if ((m = RATE_STILL.exec(msg))) {
+          const e = rl.clients.get(m[1]) || { ip: m[1], since: t };
+          rl.clients.set(m[1], { ...e, seen: t, perInterval: Number(m[2]) });
+        } else if ((m = RATE_END.exec(msg))) {
+          rl.clients.delete(m[1]);
+        }
+      }
+    } catch {
+      // Log unavailable (older Pi-hole, or no permission): leave the current view as it is.
+    }
+  }
+  // A limit is confirmed (or ended) once per interval; if no word for two, assume we missed the end.
+  const stale = rl.interval * 2000 + RATE_LOG_EVERY_MS;
+  for (const [ip, e] of rl.clients) if (now - e.seen > stale) rl.clients.delete(ip);
+  const names = new Map((s.clients || []).map((x) => [x.ip, x.name]));
+  s.rateLimited = [...rl.clients.values()].map((e) => ({
+    ip: e.ip,
+    name: names.get(e.ip) || '',
+    since: e.since,
+    count: e.perInterval != null ? Math.round((e.perInterval * 60) / rl.interval) : null,
+    rateLimited: true,
+  }));
+}
+
 // Two different problems share the REFUSED reply:
 //   refusing   the server refuses most queries from everyone (overload / capacity): an outage
 //   throttled  one or a few clients are refused (rate limiting) while the server still answers others
 async function classifyRefusals(s, c, inst, now) {
   const r = s.refused;
+  const limited = s.rateLimited || [];
   if (!r || r.count < 1) {
     s.refusedClients = [];
     s.cliAt = 0;
     s.refusing = null;
-    s.throttled = null;
+    s.throttled = limited.length ? limited : null;
     s.wasConcentrated = false;
     return;
   }
@@ -92,7 +151,9 @@ async function classifyRefusals(s, c, inst, now) {
   s.refusing = serverWide ? { ...r, topClient: list?.[0] ? { ip: list[0].ip, name: list[0].name, share: list[0].count / sum } : null } : null;
   const hot = (list || []).filter((x) => x.count >= REFUSE_CLIENT_MIN);
   // When the whole server is refusing, per-client alerts would only repeat the same problem.
-  s.throttled = hot.length && !serverWide ? hot.map((x) => ({ ...x })) : null;
+  const merged = serverWide ? [] : hot.map((x) => ({ ...x }));
+  for (const x of limited) if (!merged.some((m) => m.ip === x.ip)) merged.push(x);
+  s.throttled = merged.length ? merged : null;
 }
 
 const ema = (prev, next, k = 0.35) => (prev == null || !Number.isFinite(prev) ? next : prev + (next - prev) * k);
@@ -148,6 +209,7 @@ async function pollOne(inst) {
       name: cl.name || '',
       rate: (s.qpm * (Number(cl.count) || 0)) / topTotal,
     }));
+    await trackRateLimits(s, c, Date.now());
     await classifyRefusals(s, c, inst, Date.now());
     const upTotal = Math.max(1, Number(upstreams?.total_queries) || total);
     const ups = (upstreams?.upstreams || []).map((u) => {
@@ -174,6 +236,7 @@ async function pollOne(inst) {
     s.refuseWin = [];
     s.refusing = null;
     s.throttled = null;
+    s.rateLimited = [];
     s.refusedClients = [];
     s.refused = null;
     s.qpm = 0;

@@ -550,7 +550,7 @@ function renderSide() {
       ${d.blocking && d.blocking !== 'enabled' ? `<span class="badge warn">Blocking ${esc(d.blocking)}</span>` : ''}
     </div>
     ${d.error && d.enabled ? `<p class="err-text">${esc(d.error)}</p>` : ''}
-    ${d.throttled ? `<p class="warn-text">Rate-limited client${d.throttled.length > 1 ? 's' : ''}: ${d.throttled.map((t) => `${esc(t.name || t.ip)} (${t.count} refused/min)`).join(', ')}.</p>` : ''}
+    ${d.throttled ? `<p class="warn-text">Rate-limited client${d.throttled.length > 1 ? 's' : ''}: ${d.throttled.map((t) => `${esc(t.name || t.ip)}${t.count != null ? ` (${num(t.count)} ${t.rateLimited ? 'queries' : 'refused'}/min)` : ''}`).join(', ')}.</p>` : ''}
     ${d.refusing ? `<p class="err-text">Refusing ${Math.round(d.refusing.ratio * 100)}% of new queries (${num(d.refusing.count)} in ${d.refusing.windowSec}s). It may be overloaded or rate-limiting.${d.refusing.topClient ? ` Most refused: ${esc(d.refusing.topClient.name || d.refusing.topClient.ip)} (${Math.round(d.refusing.topClient.share * 100)}%).` : ''}</p>` : ''}
     ${d.version?.updateAvailable ? `<div class="upd-note"><b>Update available</b><div>${d.version.updates.map(esc).join('<br>')}</div><div class="dim small">${esc(UPDATE_HOW)}</div></div>` : ''}
     <dl class="kv">

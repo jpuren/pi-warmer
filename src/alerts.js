@@ -188,7 +188,10 @@ function gather() {
     }
     for (const t of i.throttled || []) {
       const who = t.name ? `${t.name} (${t.ip})` : t.ip;
-      add('client_refused', `${i.id}:${t.ip}`, { ...ctx, title: `${who} is being rate-limited by ${i.name}`, detail: `${t.count} of its queries were REFUSED in the last minute while ${i.name} still answers other clients. Pi-hole refuses clients that exceed its rate limit (dns.rateLimit): check the device, or raise the limit if the traffic is legitimate.` });
+      const what = t.rateLimited
+        ? `${i.name} has been refusing all its queries since ${new Date(t.since).toLocaleTimeString()}${t.count != null ? ` (about ${t.count} queries a minute)` : ''}. Pi-hole does not log rate-limited queries, so they will not appear in its query log.`
+        : `${t.count} of its queries were REFUSED in the last minute while ${i.name} still answers other clients.`;
+      add('client_refused', `${i.id}:${t.ip}`, { ...ctx, title: `${who} is being rate-limited by ${i.name}`, detail: `${what} Pi-hole refuses clients that exceed its rate limit (dns.rateLimit): check the device, or raise the limit if the traffic is legitimate.` });
     }
     if (i.version?.updateAvailable) add('update', i.id, { ...ctx, title: `Update available for ${i.name}`, detail: i.version.updates.join('; ') });
     if (i.blocking === 'disabled') add('blocking_off', i.id, { ...ctx, title: `Blocking is disabled on ${i.name}`, detail: 'Ad blocking has been switched off.' });
