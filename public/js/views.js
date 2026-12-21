@@ -381,6 +381,7 @@ export async function renderAlerts(root, ctx) {
       }
       if (b.dataset.act === 'delete' && await confirmModal('Delete channel', `Delete <b>${esc(ch.name)}</b>? Alerts are no longer sent to it.`, 'Delete', { danger: true })) {
         await api('DELETE', `/alerts/channels/${ch.id}`);
+        toast('Channel deleted', 'ok');
         await reloadChannels();
       }
     } catch (err) { toast(err.message, 'err'); }

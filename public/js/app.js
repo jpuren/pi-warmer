@@ -1428,6 +1428,7 @@ async function onBackupAction(e) {
         break;
       case 'pin':
         await api('PATCH', `/backups/${b.id}`, { pinned: !b.pinned });
+        toast(b.pinned ? 'Backup unpinned' : 'Backup pinned', 'ok', 2000);
         await loadBackups();
         break;
       case 'note':
@@ -1436,6 +1437,7 @@ async function onBackupAction(e) {
           body: `<label class="field"><span>Note</span><input type="text" name="note" maxlength="200" value="${esc(b.note || '')}" placeholder="Known good before the VLAN change"></label>`,
           onSubmit: async (form) => {
             await api('PATCH', `/backups/${b.id}`, { note: form.note.value });
+            toast('Note saved', 'ok', 2000);
             await loadBackups();
           },
         });
@@ -1443,6 +1445,7 @@ async function onBackupAction(e) {
       case 'delete-backup':
         if (await confirmModal('Delete backup', `Delete the backup of <b>${esc(b.instance_name)}</b> from ${when(b.created_at)}?`, 'Delete', { danger: true })) {
           await api('DELETE', `/backups/${b.id}`);
+          toast('Backup deleted', 'ok');
           await loadBackups();
         }
         break;
@@ -1779,10 +1782,12 @@ function drawUpdates(el, u) {
   });
   act('cancel', async () => drawUpdates(el, await api('DELETE', '/update/request')));
   $('[data-act=auto]', el).addEventListener('change', async (e) => {
-    try { await api('PUT', '/settings', { update_auto_check: e.target.checked }); } catch (x) { err.textContent = x.message; }
+    err.textContent = '';
+    try { await api('PUT', '/settings', { update_auto_check: e.target.checked }); toast('Changes saved', 'ok', 2000); } catch (x) { err.textContent = x.message; e.target.checked = !e.target.checked; }
   });
   $('[data-act=auto-install]', el)?.addEventListener('change', async (e) => {
-    try { await api('PUT', '/settings', { update_auto_install: e.target.checked }); } catch (x) { err.textContent = x.message; e.target.checked = !e.target.checked; }
+    err.textContent = '';
+    try { await api('PUT', '/settings', { update_auto_install: e.target.checked }); toast('Changes saved', 'ok', 2000); } catch (x) { err.textContent = x.message; e.target.checked = !e.target.checked; }
   });
   if (updating(u)) watchUpdate(el, u.pending?.requested_at || u.status.started_at);
 }
