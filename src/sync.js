@@ -303,7 +303,7 @@ export async function syncCluster(clusterId, { trigger = 'manual', force = false
     const { master, slaves } = loaded;
     if (!master) throw new Error('Cluster has no master');
     const pair = loadPair(cluster);
-    if (!slaves.length && !pair) throw new Error('Cluster has no enabled slaves');
+    // A master on its own (no slaves, no pairing) is a valid cluster: nothing to do.
     detail.master = { id: master.id, name: master.name };
 
     // 1. Pairing: pull this cluster's master in line with the source cluster's master.

@@ -339,6 +339,16 @@ export class Topology {
       }
     }
 
+    // Pairings: source cluster's master -> paired cluster's master.
+    this.pairArcs = [];
+    const masterOf = new Map();
+    for (const [g, node] of masters) masterOf.set(g.cluster.id, node);
+    for (const c of clusters) {
+      if (!c.pairSourceId) continue;
+      const from = masterOf.get(c.pairSourceId), to = masterOf.get(c.id);
+      if (from && to) this.pairArcs.push({ cluster: c, a: from.id, b: to.id });
+    }
+
     // --- left: subnets grouped by site (no boxes), ordered like the clusters they use
     const clusterOrder = new Map(clusters.map((c, i) => [c.id, i]));
     const rank = (site) => (site.kind === 'unmapped' ? 1e6 : clusterOrder.has(site.clusterId) ? clusterOrder.get(site.clusterId) : 1e5);
@@ -457,6 +467,7 @@ export class Topology {
       ctx.globalCompositeOperation = 'lighter';
       this.drawLinks(ctx, dt);
       this.drawArcs(ctx);
+      this.drawPairArcs(ctx);
       ctx.globalCompositeOperation = 'source-over';
       this.drawNodes(ctx);
     }
@@ -841,6 +852,74 @@ export class Topology {
         spacing(ctx, 0);
         ctx.globalCompositeOperation = 'lighter';
       }
+    }
+  }
+
+  // Pairing between clusters: a curve outside the left edge of the cluster boxes, from the
+  // source cluster's master to the paired cluster's master, with an arrowhead at the target.
+  drawPairArcs(ctx) {
+    const zoneW = this.midW || Math.min(250, this.W * 0.22);
+    for (const arc of this.pairArcs || []) {
+      const a = this.nodes.get(arc.a), b = this.nodes.get(arc.b);
+      if (!a || !b) continue;
+      const cl = arc.cluster;
+      const phase = cl.syncing ? this.progress[a.data.id] : null;
+      let col = C.lime, alpha = 0.55, speed = 10, label = 'PAIRED';
+      if (cl.pair?.error) { col = C.red; alpha = 0.85; label = 'PAIR ERROR'; }
+      else if (cl.pair?.parts?.length) { col = C.amber; alpha = 0.9; speed = 18; label = 'PAIR DRIFT'; }
+      else if (!cl.pair) { col = C.grey; alpha = 0.4; }
+      if (phase) { col = hexRgb(cl.color); alpha = 1; speed = 60; label = 'PAIR SYNC'; }
+
+      const x0 = a.x - a.r * 0.9 - 2, x1 = b.x - b.r * 0.9 - 2;
+      const apex = a.x - zoneW / 2 - 16 - (this.pairArcs.indexOf(arc) % 3) * 6;
+      const cxp = 2 * apex - (x0 + x1) / 2;
+      const cy = (a.y + b.y) / 2;
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = this.reduceMotion ? 0 : -this.t * speed;
+      ctx.beginPath();
+      ctx.moveTo(x0, a.y);
+      ctx.quadraticCurveTo(cxp, cy, x1, b.y);
+      if (this.quality) {
+        ctx.strokeStyle = rgba(col, alpha * 0.3);
+        ctx.lineWidth = 6;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rgba(col, alpha);
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // arrowhead at the paired master, along the curve's end tangent
+      const ang = Math.atan2(b.y - cy, x1 - cxp);
+      ctx.fillStyle = rgba(col, Math.min(1, alpha + 0.1));
+      ctx.beginPath();
+      ctx.moveTo(x1, b.y);
+      ctx.lineTo(x1 - 9 * Math.cos(ang - 0.4), b.y - 9 * Math.sin(ang - 0.4));
+      ctx.lineTo(x1 - 9 * Math.cos(ang + 0.4), b.y - 9 * Math.sin(ang + 0.4));
+      ctx.closePath();
+      ctx.fill();
+
+      if (!this.reduceMotion && alpha > 0.5) {
+        for (let j = 0; j < 3; j++) {
+          const t = (this.t * (phase ? 0.6 : 0.2) + j / 3) % 1;
+          const u = 1 - t;
+          glow(ctx, col, u * u * x0 + 2 * u * t * cxp + t * t * x1, u * u * a.y + 2 * u * t * cy + t * t * b.y, phase ? 9 : 6, phase ? 1 : 0.7, true);
+        }
+      }
+
+      const mx = 0.25 * x0 + 0.5 * cxp + 0.25 * x1, my = cy;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = `700 8.5px ${FONT}`;
+      spacing(ctx, 1.5);
+      ctx.textAlign = 'center';
+      const w = ctx.measureText(label).width + 10;
+      ctx.fillStyle = 'rgba(4,8,16,0.88)';
+      ctx.fillRect(mx - w / 2, my - 7, w, 13);
+      this.hotspots.push({ cluster: cl, x0: mx - w / 2 - 4, x1: mx + w / 2 + 4, y0: my - 10, y1: my + 9 });
+      ctx.fillStyle = rgba(col, 1);
+      ctx.fillText(label, mx, my + 3);
+      spacing(ctx, 0);
+      ctx.globalCompositeOperation = 'lighter';
     }
   }
 
