@@ -1,22 +1,22 @@
 # pi-warmer
 
-pi-warmer keeps several Pi-hole v6 instances in sync and monitors them from one web interface.
+pi-warmer keeps several Pi-hole v6 servers in sync and monitors them from one web interface.
 
-- **Clusters.** A cluster has one master and any number of slaves. pi-warmer copies the master's settings to the slaves.
+- **Clusters.** A cluster has one primary and any number of replicas. pi-warmer copies the primary's settings to the replicas.
 - **Sync.** It detects drift and fixes it automatically or on request.
-- **Backups.** It backs up instances on a schedule and before every change.
+- **Backups.** It backs up Pi-holes on a schedule and before every change, and pauses scheduled backups when the disk is nearly full.
 - **Monitoring.** It shows live traffic, probes DNS, and sends alerts.
 - **No dependencies.** It uses Node.js 22.13 or later and a built-in SQLite database. It runs on a Raspberry Pi.
 
 ## Requirements
 
 - Pi-hole v6. Version 5 is not supported.
-- A web interface password, or an app password with `webserver.api.app_sudo = true` on the Pi-hole. Without `app_sudo`, an app password can't use Teleporter, so the instance can be monitored but not synced. **Test connection** in the instance form checks this.
+- A web interface password, or an app password with `webserver.api.app_sudo = true` on the Pi-hole. Without `app_sudo`, an app password can't use Teleporter, so the Pi-hole can be monitored but not synced. **Test connection** in the Pi-hole form checks this.
 - Network access from pi-warmer to each Pi-hole's web port (API) and DNS port (probes).
 
 ## Quick start
 
-Install pi-warmer as a service on Linux, or run it from a checkout. The first time you open it, you create the administrator account. A setup wizard then helps you add Pi-holes, create a cluster, map sites, and schedule backups. You can skip any step and rerun the wizard from **Settings**.
+Install pi-warmer as a service on Linux, or run it from a checkout. The first time you open it, you create the administrator account. A setup wizard then helps you add Pi-holes, create a cluster, add sites, and schedule backups. You can skip any step and rerun the wizard from **Settings**.
 
 ### Install on Linux
 
@@ -111,7 +111,7 @@ Back up the whole `data` directory. The database can't be read without `secret.k
 
 ## Clusters and sync
 
-Each cluster has one master. Slaves are compared with the master and changed to match.
+Each cluster has one primary, where you make changes. Replicas are compared with the primary and changed to match.
 
 ### What is synced
 
@@ -124,25 +124,25 @@ Settings that belong to one host, such as interfaces, DHCP, and the web password
 
 ### How a sync runs
 
-1. pi-warmer reads groups, adlists, domains, clients, and config from the master and each slave, normalizes them, and hashes each part.
-2. It skips slaves whose hashes match the master. **Force push** skips this check.
-3. For each slave that differs, it takes a backup, then copies the changed gravity tables through Teleporter and the changed config keys through `PATCH /api/config`.
+1. pi-warmer reads groups, adlists, domains, clients, and config from the primary and each replica, normalizes them, and hashes each part.
+2. It skips replicas whose hashes match the primary. **Full sync** skips this check.
+3. For each replica that differs, it takes a backup, then copies the changed gravity tables through Teleporter and the changed config keys through `PATCH /api/config`.
 4. FTL restarts after a Teleporter import. pi-warmer waits for it, and rebuilds gravity if adlists changed.
-5. It reads the slave again and reports a warning if anything still differs.
+5. It reads the replica again and reports a warning if anything still differs.
 
-A cluster is either **manual** (pi-warmer detects drift and you sync) or **auto** (pi-warmer syncs when it finds drift). It checks at the interval you set.
+A cluster syncs either **manually** (pi-warmer reports differences and you select **Sync now**) or **automatically** (pi-warmer syncs when it finds differences). It checks at the interval you set.
 
-pi-warmer always sends Teleporter an explicit import selection with `config: false`. Without a selection, Pi-hole restores everything, including `pihole.toml`, which would give every slave the master's password and network settings.
+pi-warmer always sends Teleporter an explicit import selection with `config: false`. Without a selection, Pi-hole restores everything, including `pihole.toml`, which would give every replica the primary's password and network settings.
 
 ### Pairing clusters
 
-A cluster can copy its master from another cluster's master. Open the cluster's settings and select **Pair with another cluster (one-way)**.
+A cluster's primary can copy from another cluster's primary. Edit the cluster and choose the other cluster under **Copy from another cluster**.
 
 - A pairing has its own scope, separate from the cluster's sync scope. For example, two sites can share adlists and domains and keep their own local DNS records.
-- On each sync, pi-warmer first updates the paired master from its source, after a `pre-sync` backup. The slaves then follow their master as usual.
-- Anything in the pairing scope is overwritten on the paired master. Edit those items on the source cluster.
+- On each sync, pi-warmer first updates the paired primary from its source, after a backup. The replicas then follow their primary as usual.
+- Anything in the pairing scope is overwritten on the paired primary. Edit those items on the source cluster.
 - A cluster has at most one source. One source can feed several clusters. pi-warmer rejects loops.
-- Differences between the two masters appear on the cluster card and raise the *Cluster drift* alert.
+- Differences between the two primaries appear on the cluster card and raise the *Cluster drift* alert.
 
 ## Backups and restore
 
@@ -150,20 +150,33 @@ Each backup is a Teleporter ZIP file in `data/backups/`. The **Backups** page li
 
 | Type | When it is taken | How long it is kept |
 |---|---|---|
-| scheduled | On the cluster's schedule (daily, weekly, or fortnightly) | The number set in the cluster |
-| manual | When you select **Back up now** | Until you delete it |
-| pre-sync, sync export | Before a sync changes a slave, and for the master export it uses | The "automatic safety backups" count in **Settings** |
-| pre-restore | Before a restore | Same as above |
-| pre-edit | Before the DNS records editor changes a Pi-hole | Same as above |
+| Scheduled | On the cluster's schedule (daily, weekly, or fortnightly) | The **Keep** number for the cluster |
+| Manual | When you select **Back up now** | Until you delete it |
+| Before sync, Sync source | Before a sync changes a replica, and for the primary's export that the sync copies | **Automatic backups to keep per Pi-hole** in **Settings** |
+| Before restore | Before a restore | Same as above |
+| Before DNS edit | Before the DNS records editor changes a Pi-hole | Same as above |
 
 Pin a backup to keep it out of automatic cleanup.
 
 A restore has two modes:
 
-- **Lists and clients** restores groups, adlists, domains, and clients. You can use it on any Pi-hole, for example to set up a new slave from a master's backup.
+- **Lists and clients** restores groups, adlists, domains, and clients. You can use it on any Pi-hole, for example to set up a new replica from a primary's backup.
 - **Everything** also restores `pihole.toml`. It works only on the Pi-hole that the backup came from, because the file holds host-specific settings.
 
-pi-warmer backs up the target before every restore, so you can undo it. To recover from a bad change that reached the master, restore the master's last good backup, then sync.
+pi-warmer backs up the target before every restore, so you can undo it. To recover from a bad change that reached the primary, restore the primary's last good backup, then sync.
+
+### Disk space
+
+The **Backups** page and **Settings** show how much space is free on the disk that holds the data directory, and how much the backups use. A marker on the bar shows the pause limit.
+
+When free space drops below **Pause backups when free space is below (%)** in **Settings** (10% by default), pi-warmer pauses scheduled and manual backups:
+
+- Scheduled backups are skipped until there is enough space again, and then run as usual.
+- **Back up now** is turned off, and the API refuses manual backups with HTTP 507.
+- Backups taken before a sync, restore, or DNS edit still run. They're small, old ones are removed automatically, and they're what let you undo those changes.
+- The *Backups paused (low disk space)* alert opens.
+
+Set the limit to 0 to never pause.
 
 ## Monitoring
 
@@ -171,7 +184,7 @@ pi-warmer backs up the target before every restore, so you can undo it. To recov
 
 The **Alerts** page shows current problems, notification channels, rules, and history.
 
-A problem must last for the rule's wait time before an alert opens, and must be gone for two checks before it resolves. pi-warmer sends a message when an alert opens and when it resolves.
+A problem must last for the rule's delay before an alert opens, and must be gone for two checks before it resolves. pi-warmer sends a message when an alert opens and when it resolves.
 
 | Alert | Level | Condition |
 |---|---|---|
@@ -180,9 +193,11 @@ A problem must last for the rule's wait time before an alert opens, and must be 
 | DNS not answering | critical | The API works, but the DNS probe gets no answer. |
 | Client rate-limited | warning | A few clients get REFUSED while the Pi-hole answers others. |
 | Upstream resolution failing | warning | Cached names resolve, but new lookups fail. |
-| Sync problem | warning | A sync failed, or a cluster can't reach its master. |
-| Cluster drift | warning | A slave, or a paired master, differs from its source. |
-| Backup overdue | warning | A scheduled backup didn't succeed in time. |
+| Sync problem | warning | A sync failed, or a cluster can't reach its primary. |
+| Cluster drift | warning | A replica, or a paired primary, differs from its source. |
+| Backup failed | warning | A cluster's latest scheduled backup failed. It clears when the next one succeeds. pi-warmer tries again every 30 minutes. |
+| Backup overdue | warning | A scheduled backup didn't succeed within 6 hours of when it was due. |
+| Backups paused (low disk space) | warning | Free space is below the limit in **Settings**, so scheduled and manual backups are paused. See [Disk space](#disk-space). |
 | Mixed versions | warning | Cluster members run different Pi-hole releases. |
 | Blocking disabled | warning | Blocking is off on a Pi-hole. |
 | Gravity not updated | warning | Blocklists are more than 10 days old. |
@@ -199,11 +214,11 @@ The API can work while DNS doesn't, so pi-warmer also sends DNS queries to each 
 - A fixed name, which the Pi-hole usually answers from cache. It shows whether DNS works and how fast.
 - A unique name that can't be cached. It shows whether the Pi-hole can reach its upstream servers. A "no such domain" reply counts as success.
 
-By default pi-warmer queries the host in the instance URL on port 53. To change this, edit the instance and set **DNS probe**. Set the interval and the name under **Settings**.
+By default pi-warmer queries the host in the Pi-hole's URL on port 53. To change this, edit the Pi-hole and set **DNS address** and **DNS port**. Set the interval and the domain under **Settings > DNS checks**.
 
 ### Query insights
 
-The **Insights** page merges each Pi-hole's top 50 domains and clients into one list, for a cluster or for all instances. It shows permitted and blocked domains, clients, and query types. Point at a row to see each Pi-hole's share. Results are cached for one minute.
+The **Insights** page merges each Pi-hole's top 50 domains and clients into one list, for one cluster or for all of them. It shows permitted and blocked domains, clients, and query types. Point at a row to see each Pi-hole's share. Results are cached for one minute.
 
 ### DNS records
 
@@ -211,16 +226,16 @@ The **DNS records** page edits local DNS records and CNAME records for a cluster
 
 1. Edit the records. pi-warmer validates IP addresses and host names, and rejects a name that is both a record and a CNAME.
 2. Review the diff and confirm.
-3. pi-warmer backs up each Pi-hole, writes the records to the master, and writes them to each slave whose cluster scope includes them. It then reads the records back to confirm.
+3. pi-warmer backs up each Pi-hole, writes the records to the primary, and writes them to each replica whose cluster scope includes them. It then reads the records back to confirm.
 
-The change appears on the **Activity** page. If a cluster doesn't sync these records, only the master changes, and the page tells you so.
+The change appears on the **Activity** page. If a cluster doesn't sync these records, only the primary changes, and the page tells you so.
 
 ### Updates
 
 pi-warmer reads each Pi-hole's installed and latest versions every 10 minutes. The latest version comes from Pi-hole's own update check, which runs about daily.
 
-- An **update** badge marks an instance that is behind. Docker installs are compared by image tag. Instances on non-release branches are not flagged.
-- A **mixed versions** badge marks a cluster whose members run different releases. Sync works best when all members match.
+- An **Update available** badge marks a Pi-hole that is behind. Docker installs are compared by image tag. Pi-holes on non-release branches are not flagged.
+- A **Mixed versions** badge marks a cluster whose members run different releases. Sync works best when all members match.
 
 pi-warmer can't install updates, because the Pi-hole API has no update action. Run `pihole -up` on the host, or pull a new image for Docker.
 
@@ -247,17 +262,17 @@ Each Pi-hole's server icon has two lights. The top light shows overall health. T
 | <img src="docs/icons/dns-failing.svg" width="72" alt="Amber top light, red bottom light"> | Amber / red | Its API is reachable, but it fails the DNS probe. |
 | <img src="docs/icons/no-probe.svg" width="72" alt="Green top light, grey bottom light"> | Green / grey | Healthy, but no DNS probe result yet. |
 | <img src="docs/icons/refusing.svg" width="72" alt="Red server with red lights"> | Red server | Refusing queries. The label shows the share refused, such as `REFUSING 40%`. |
-| <img src="docs/icons/offline.svg" width="72" alt="Red server, crossed out"> | Red, crossed out | Offline: pi-warmer can't reach it. The label says `OFFLINE`, or `DISABLED` if you turned the instance off. |
+| <img src="docs/icons/offline.svg" width="72" alt="Red server, crossed out"> | Red, crossed out | Offline: pi-warmer can't reach it. The label says `OFFLINE`, or `DISABLED` if you turned off monitoring for it. |
 
 A badge on the top-right corner of the hexagon shows the Pi-hole's role.
 
 | Badge | Meaning |
 | :---: | --- |
-| <img src="docs/icons/crown.svg" width="32" alt="Gold crown"> | Master. Its hexagon also has a thicker double outline. |
-| <img src="docs/icons/slave-lime.svg" width="32" alt="Green down-arrow badge"> | Slave, in sync with its master. |
-| <img src="docs/icons/slave-amber.svg" width="32" alt="Amber down-arrow badge"> | Slave with drift: its settings differ from the master's. |
-| <img src="docs/icons/slave-red.svg" width="32" alt="Red down-arrow badge"> | Slave whose last sync check failed. |
-| <img src="docs/icons/slave-grey.svg" width="32" alt="Grey down-arrow badge"> | Slave that hasn't been checked yet. |
+| <img src="docs/icons/crown.svg" width="32" alt="Gold crown"> | Primary. Its hexagon also has a thicker double outline. |
+| <img src="docs/icons/slave-lime.svg" width="32" alt="Green down-arrow badge"> | Replica, in sync with its primary. |
+| <img src="docs/icons/slave-amber.svg" width="32" alt="Amber down-arrow badge"> | Replica with drift: its settings differ from the primary's. |
+| <img src="docs/icons/slave-red.svg" width="32" alt="Red down-arrow badge"> | Replica whose last sync check failed. |
+| <img src="docs/icons/slave-grey.svg" width="32" alt="Grey down-arrow badge"> | Replica that hasn't been checked yet. |
 
 The hexagon is outlined in the cluster's color. It turns red and flickers when the Pi-hole is offline or refusing queries. The magenta arc around it shows the share of queries blocked.
 
@@ -268,7 +283,7 @@ The hexagon is outlined in the cluster's color. It turns red and flickers when t
 - The content security policy blocks inline scripts and styles.
 - pi-warmer holds an administrator credential for every Pi-hole. Run it only on a trusted network or behind HTTPS.
 - pi-warmer uses one API session per Pi-hole, to stay within `webserver.api.max_sessions`, and logs out when it stops.
-- It accepts self-signed HTTPS certificates unless you turn on **Verify TLS** for the instance.
+- It accepts self-signed HTTPS certificates unless you turn on **Verify TLS certificate** for the Pi-hole.
 
 ## Project layout
 
@@ -288,6 +303,7 @@ src/dns-records.js   Local DNS and CNAME editor
 src/sync.js          Drift checks, sync, pairing, scheduler
 src/backups.js       Backup storage and retention
 src/backup-jobs.js   Manual and scheduled backups, restore
+src/disk.js          Free disk space and the backup pause
 src/versions.js      Update and mixed-version checks
 src/cidr.js          IP and CIDR matching
 src/routes.js        REST API and event stream

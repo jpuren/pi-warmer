@@ -1,7 +1,7 @@
 {
   "name": "pi-warmer",
-  "version": "0.1.0",
-  "description": "Cluster, sync and monitor Pi-hole v6 instances from one futuristic control plane.",
+  "version": "0.2.0",
+  "description": "Keep Pi-hole v6 servers in sync, back them up and monitor them from one web interface.",
   "type": "module",
   "main": "server.js",
   "engines": {
