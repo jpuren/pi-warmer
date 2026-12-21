@@ -127,6 +127,17 @@ function hexPath(ctx, x, y, r) {
   ctx.closePath();
 }
 
+// "next check 4:48" (or "syncing…"), same wording as the Clusters page.
+function nextCheckText(cluster) {
+  if (cluster.syncing) return 'syncing…';
+  if (!cluster.nextCheckAt) return '';
+  const sec = Math.round((cluster.nextCheckAt - Date.now()) / 1000);
+  if (sec <= 0) return 'checking now…';
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), r = sec % 60;
+  const mm = h ? `${h}:${String(m).padStart(2, '0')}` : String(m);
+  return `next check in ${mm}:${String(r).padStart(2, '0')}`;
+}
+
 function truncate(ctx, text, max) {
   if (ctx.measureText(text).width <= max) return text;
   let t = text;
@@ -285,7 +296,7 @@ export class Topology {
     // Zone width: wide enough for the widest node label (the box stays centred on the nodes).
     const midW = this.zoneWidth(groups);
     this.midW = midW;
-    const midZones = this.stack(groups, { top, bottom, header: 30, gap: 22, min: 50, max: 112 }, (g, m, y, step) => {
+    const midZones = this.stack(groups, { top, bottom, header: 40, gap: 22, min: 50, max: 112 }, (g, m, y, step) => {
       const isMaster = g.cluster && m.role === 'master';
       const node = place(`i:${m.id}`, { kind: 'pihole', data: m, cluster: g.cluster, r: (isMaster ? 25 : 19) * clamp(step / 100, 0.75, 1) }, px, y);
       if (isMaster) masters.set(g, node);
@@ -563,7 +574,7 @@ export class Topology {
         rightCol = col;
       }
       const rightW = right ? 70 : 0;
-      if (z.kind === 'cluster' && z.cluster) this.hotspots.push({ cluster: z.cluster, x0, x1: x0 + w, y0, y1: y0 + 26 });
+      if (z.kind === 'cluster' && z.cluster) this.hotspots.push({ cluster: z.cluster, x0, x1: x0 + w, y0, y1: y0 + 36 });
       let tx = x0 + 11;
       if (z.kind === 'site') {
         // kind pill
@@ -583,6 +594,16 @@ export class Topology {
       }
       ctx.fillStyle = rgba(col, 0.95);
       ctx.fillText(truncate(ctx, z.title.toUpperCase(), x0 + w - tx - rightW - 6), tx, y0 + 17);
+      if (z.kind === 'cluster' && z.cluster) {
+        // live countdown to the next drift check / auto-heal, under the name
+        const sub = nextCheckText(z.cluster);
+        if (sub) {
+          ctx.font = `500 9.5px ${MONO}`;
+          spacing(ctx, 0.4);
+          ctx.fillStyle = rgba(col, 0.6);
+          ctx.fillText(sub, tx, y0 + 30);
+        }
+      }
       if (right) {
         ctx.textAlign = 'right';
         ctx.font = z.kind === 'site' ? `600 10px ${MONO}` : `700 9px ${FONT}`;
