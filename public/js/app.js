@@ -3,6 +3,16 @@ import { Topology, fmtRate, KIND_LABELS } from './topology.js';
 import { runWizard } from './wizard.js';
 import { renderInsights, renderDns, renderAlerts, refreshAlerts } from './views.js';
 
+// Phones go to the mobile site (/m/) unless the user picked the desktop one there.
+const MOBILE_ROUTES = { network: 'home', instances: 'piholes', log: 'activity', clusters: 'clusters', alerts: 'alerts', insights: 'insights', backups: 'backups' };
+const isPhone = () => matchMedia('(max-width: 700px) and (pointer: coarse)').matches;
+const toMobile = isPhone() && localStorage.getItem('pw.ui') !== 'desktop';
+if (toMobile) {
+  const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
+  const to = MOBILE_ROUTES[view || 'network'];
+  location.replace(`/m/${to ? `#/${to}${arg && to === 'backups' ? `/${arg}` : ''}` : ''}`);
+}
+
 // ------------------------------------------------------------------ state
 const S = {
   user: null,
@@ -251,7 +261,8 @@ function renderShell() {
       </header>
       <div class="conn-banner" id="conn" hidden role="alert"></div>
       <main id="view"></main>
-    </div>`;
+    </div>
+    <a class="btn mobile-link" href="/m/">Mobile site</a>`;
   $('#logout').addEventListener('click', async () => {
     await api('POST', '/auth/logout').catch(() => {});
     S.user = null;
@@ -1854,4 +1865,4 @@ function startWizard() {
 }
 
 window.addEventListener('pw:unauthorized', () => { if (S.user) { S.user = null; boot(); } });
-boot();
+if (!toMobile) boot();

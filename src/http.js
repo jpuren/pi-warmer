@@ -100,10 +100,14 @@ export function serveStatic(req, res, publicDir, pathname) {
   try { rel = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'Bad path'); }
   let file = path.normalize(path.join(publicDir, rel));
   if (!file.startsWith(publicDir)) throw new HttpError(403, 'Forbidden');
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+  // The mobile app lives under /m/ and has its own index.html.
+  const mobile = rel === '/m' || rel.startsWith('/m/');
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory() && fs.existsSync(path.join(file, 'index.html'))) {
+    file = path.join(file, 'index.html');
+  } else if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     // Single-page app: unknown non-asset paths fall back to index.html
     if (path.extname(rel)) throw new HttpError(404, 'Not found');
-    file = path.join(publicDir, 'index.html');
+    file = path.join(publicDir, mobile ? 'm' : '', 'index.html');
   }
   const ext = path.extname(file);
   res.writeHead(200, {

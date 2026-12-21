@@ -456,3 +456,13 @@ td.nw, .nw { white-space: nowrap; }
 .bk-table td:last-child { width: 1%; }
 .bk-contents { min-width: 220px; }
 .bk-contents .badge { margin-left: 4px; }
+
+/* ---------- link to the mobile site (/m/), shown on small screens ---------- */
+.mobile-link { display: none; }
+@media (max-width: 700px) {
+  .mobile-link {
+    display: inline-flex; position: fixed; left: 12px; bottom: 12px; z-index: 40;
+    background: var(--panel-solid); border-color: var(--line-strong); color: var(--cyan);
+    padding: 10px 16px; font-size: 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  }
+}

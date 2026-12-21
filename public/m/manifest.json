@@ -1,0 +1,10 @@
+{
+  "name": "pi-warmer",
+  "short_name": "pi-warmer",
+  "start_url": "/m/",
+  "scope": "/m/",
+  "display": "standalone",
+  "background_color": "#04060d",
+  "theme_color": "#070b16",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

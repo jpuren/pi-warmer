@@ -280,6 +280,20 @@ A badge on the top-right corner of the hexagon shows the Pi-hole's role.
 
 The hexagon is outlined in the cluster's color. It turns red and flickers when the Pi-hole is offline or refusing queries. The magenta arc around it shows the share of queries blocked.
 
+## Mobile site
+
+pi-warmer has a phone layout at `http://<machine address>:8420/m/`. Phones go there automatically. It shares the desktop site's sign-in and live data, and it has a tab bar with these tabs:
+
+- **Home:** traffic totals, plus a list of what needs attention: alerts, offline or failing Pi-holes, clusters out of sync, and available updates.
+- **Clusters:** each cluster's members and sync state, with **Sync now**, **Check**, **Full sync**, and **Back up primary**.
+- **Pi-holes:** the status of each Pi-hole. Tap one to see its details, make it the primary, back it up, or open its admin page.
+- **Alerts:** active alerts and the alert history.
+- **More:** Insights, Backups (back up, restore, pin, add notes, download, delete), Activity, and Updates (check for and install pi-warmer updates).
+
+Setup and editing screens stay on the desktop site, because they don't fit well on a phone. These are the network view, DNS records, adding and editing Pi-holes, clusters, and sites, alert rules and channels, backup schedules, settings, and the setup wizard. **More > Open the desktop site** switches a phone to the desktop site and remembers that choice. The **Mobile site** button on the desktop site switches back.
+
+On a phone you can add the mobile site to the home screen. It then opens full screen, like an app.
+
 ## Security
 
 - Pi-hole passwords are encrypted with AES-256-GCM. The administrator password is hashed with scrypt. Session tokens are stored hashed.
@@ -312,6 +326,7 @@ src/versions.js      Update and mixed-version checks
 src/cidr.js          IP and CIDR matching
 src/routes.js        REST API and event stream
 public/              Web interface (plain JavaScript)
+public/m/            Mobile site
 mock/mock-pihole.js  Fake Pi-holes for development
 scripts/install.sh   Linux installer (systemd service)
 scripts/readme-icons.mjs  Draws the README's network view icons
