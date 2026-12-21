@@ -284,13 +284,13 @@ The hexagon is outlined in the cluster's color. It turns red and flickers when t
 
 pi-warmer has a phone layout at `http://<machine address>:8420/m/`. Phones go there automatically. It shares the desktop site's sign-in and live data, and it has a tab bar with these tabs:
 
-- **Home:** traffic totals, plus a list of what needs attention: alerts, offline or failing Pi-holes, clusters out of sync, and available updates.
+- **Home:** traffic totals, a list of what needs attention (alerts, offline or failing Pi-holes, clusters out of sync, and available updates), and a cluster map. The map draws each cluster as a card that reads top to bottom. Client traffic fans out from the top to each Pi-hole, and a thicker, brighter line means more queries. Dashed links run from the primary to each replica: green when the replica is in sync, amber when it differs, red on an error, and white while a sync is running. Tap a Pi-hole for its details, or a cluster's name to open it.
 - **Clusters:** each cluster's members and sync state, with **Sync now**, **Check**, **Full sync**, and **Back up primary**.
 - **Pi-holes:** the status of each Pi-hole. Tap one to see its details, make it the primary, back it up, or open its admin page.
 - **Alerts:** active alerts and the alert history.
 - **More:** Insights, Backups (back up, restore, pin, add notes, download, delete), Activity, and Updates (check for and install pi-warmer updates).
 
-Setup and editing screens stay on the desktop site, because they don't fit well on a phone. These are the network view, DNS records, adding and editing Pi-holes, clusters, and sites, alert rules and channels, backup schedules, settings, and the setup wizard. **More > Open the desktop site** switches a phone to the desktop site and remembers that choice. The **Mobile site** button on the desktop site switches back.
+Setup and editing screens stay on the desktop site, because they don't fit well on a phone. These are the full network view (sites, upstreams, and animated traffic), DNS records, adding and editing Pi-holes, clusters, and sites, alert rules and channels, backup schedules, settings, and the setup wizard. **More > Open the desktop site** switches a phone to the desktop site and remembers that choice. The **Mobile site** button on the desktop site switches back.
 
 On a phone you can add the mobile site to the home screen. It then opens full screen, like an app.
 

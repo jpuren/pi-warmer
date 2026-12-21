@@ -1,9 +1,10 @@
 // pi-warmer mobile. A phone-sized interface on the same API as the desktop site.
 // It covers monitoring and everyday actions: status, sync, backups and restore,
 // alerts, insights, activity and updates. Setup and editing (Pi-holes, clusters,
-// sites, DNS records, alert channels, settings) and the network map stay on the
-// desktop site.
+// sites, DNS records, alert channels, settings) and the full network map stay on
+// the desktop site; Home has a simpler cluster map.
 import { api } from '/js/api.js';
+import { drawClusterMap } from '/m/map.js';
 
 // ------------------------------------------------------------------ state
 const S = {
@@ -117,7 +118,9 @@ function openSheet({ title, body, onOpen, update }) {
   document.body.classList.add('sheet-open');
   const sheet = $('.sheet', wrap);
   const close = () => closeSheet(wrap);
-  wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-close]')) close(); });
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap || e.target.closest('[data-close]')) close();
+  });
   // Swipe down on the grab handle or heading to dismiss.
   let y0 = null;
   sheet.addEventListener('touchstart', (e) => { if (sheet.scrollTop <= 0 && e.target.closest('.grab, .sheet-head')) y0 = e.touches[0].clientY; }, { passive: true });
@@ -343,6 +346,7 @@ function startLive() {
     const d = JSON.parse(e.data);
     if (d.phase) S.progress[d.instanceId] = d.phase;
     else delete S.progress[d.instanceId];
+    if (S.view === 'home') drawMap();
     for (const el of $$(`[data-phase="${d.instanceId}"]`)) el.textContent = d.phase || '';
   });
   es.addEventListener('sync-done', (e) => {
@@ -498,30 +502,47 @@ function renderHome(root) {
   if (t.updates) items.push({ href: '#/piholes', title: `Pi-hole update${t.updates === 1 ? '' : 's'}`, sub: `${plural(t.updates, 'Pi-hole')} can be updated`, badge: '<span class="badge upd plain">Update</span>' });
 
   const synced = s.clusters.filter((c) => c.checkedAt && !c.error && !Object.values(c.drift || {}).some((d) => d.error || d.parts?.length)).length;
-  root.innerHTML = `
-    <div class="stats">
-      <div class="stat"><b>${fmtRate(t.qpm)}</b><span>Queries / min</span></div>
-      <div class="stat mag"><b>${pct(t.blockedPct)}</b><span>Blocked (24h)</span></div>
-      <div class="stat"><b>${num(t.queries)}</b><span>Queries (24h)</span></div>
-      <div class="stat lime"><b>${t.online}/${t.instances}</b><span>Pi-holes online</span></div>
-    </div>
-    <div class="sec"><h2>Needs attention</h2></div>
-    ${items.length ? `<div class="card flush"><div class="rows">${items.map((x) => `
+  // Build the page once; live updates refresh the parts.
+  if (!$('#home-map', root)) {
+    root.innerHTML = `
+      <div class="stats" id="home-stats"></div>
+      <div class="sec"><h2>Needs attention</h2></div>
+      <div id="home-attn"></div>
+      <div class="sec"><h2>Clusters</h2><span class="small muted" id="home-synced"></span></div>
+      <div id="home-map" class="cmap"></div>
+      <div class="legend">
+        <span><i class="fat"></i>Thicker, brighter line = more queries</span>
+        <span><i class="dash" data-color="#39ff88"></i>In sync</span><span><i class="dash" data-color="#ffb020"></i>Drift</span><span><i class="dash" data-color="#ff3860"></i>Error</span><span><i class="dash" data-color="#e1faff"></i>Syncing</span>
+      </div>
+      <p class="small dim center">Tap a Pi-hole or a cluster for details.</p>`;
+    paint(root);
+    bindInstanceTaps(root);
+  }
+  $('#home-stats', root).innerHTML = `
+    <div class="stat"><b>${fmtRate(t.qpm)}</b><span>Queries / min</span></div>
+    <div class="stat mag"><b>${pct(t.blockedPct)}</b><span>Blocked (24h)</span></div>
+    <div class="stat"><b>${num(t.queries)}</b><span>Queries (24h)</span></div>
+    <div class="stat lime"><b>${t.online}/${t.instances}</b><span>Pi-holes online</span></div>`;
+  $('#home-attn', root).innerHTML = items.length ? `<div class="card flush"><div class="rows">${items.map((x) => `
       ${x.inst ? `<button type="button" class="row" data-inst="${x.inst}">` : `<a class="row" href="${x.href}">`}
         <div class="grow"><div class="name">${esc(x.title)}</div><div class="sub">${esc(x.sub)}</div></div>${x.badge}<span class="chev">›</span>
       ${x.inst ? '</button>' : '</a>'}`).join('')}</div></div>`
-      : '<div class="card"><span class="badge ok">All good</span> <span class="muted small">Every Pi-hole is online and every cluster is in sync.</span></div>'}
-    ${s.clusters.length ? `<div class="sec"><h2>Clusters</h2><span class="small muted">${synced}/${s.clusters.length} in sync</span></div>
-    <div class="card flush"><div class="rows">${s.clusters.map((c) => {
-      const members = membersOf(c);
-      const qpm = members.reduce((a, i) => a + i.qpm, 0);
-      return `<a class="row" href="#/clusters/${c.id}" data-color="${esc(c.color)}">
-        <div class="grow"><div class="name">${esc(c.name)}</div><div class="sub">${plural(members.length, 'Pi-hole')} · ${fmtRate(qpm)} q/m · ${c.syncMode === 'auto' ? 'automatic' : 'manual'}</div></div>
-        ${clusterState(c).badge}<span class="chev">›</span></a>`;
-    }).join('')}</div></div>` : ''}`;
-  paint(root);
-  bindInstanceTaps(root);
+    : '<div class="card"><span class="badge ok">All good</span> <span class="muted small">Every Pi-hole is online and every cluster is in sync.</span></div>';
+  $('#home-synced', root).textContent = s.clusters.length ? `${synced}/${s.clusters.length} clusters in sync` : '';
+  drawMap();
 }
+
+// ------------------------------------------------------------------ cluster map
+function drawMap() {
+  const el = $('#home-map');
+  if (el && S.snapshot) drawClusterMap(el, S.snapshot, { progress: S.progress, badge: (c) => clusterState(c).badge });
+}
+// The map is sized to the screen, so redraw it when the phone rotates.
+let mapResize = 0;
+addEventListener('resize', () => {
+  clearTimeout(mapResize);
+  mapResize = setTimeout(() => { if (S.view === 'home') drawMap(); }, 150);
+});
 
 function bindInstanceTaps(root) {
   if (root.dataset.instBound) return;
@@ -815,7 +836,7 @@ function renderMore(root) {
       <div class="grow"><div class="name">${t}</div><div class="sub">${esc(sub)}</div></div>
       ${href === '#/updates' && S.updateAvailable ? '<span class="badge upd plain">New</span>' : ''}<span class="chev">›</span></a>`).join('')}</div></div>
     <div class="sec"><h2>Desktop only</h2></div>
-    <div class="card"><p class="small muted m0">The network map, DNS records, adding and editing Pi-holes, clusters and sites, alert rules and channels, backup schedules and settings are on the desktop site.</p>
+    <div class="card"><p class="small muted m0">The full network map (sites and upstreams), DNS records, adding and editing Pi-holes, clusters and sites, alert rules and channels, backup schedules and settings are on the desktop site.</p>
       <a class="btn block mt" href="/" data-desktop>Open the desktop site</a></div>
     <div class="sec"><h2>Account</h2></div>
     <div class="card"><div class="small muted">Signed in as <b>${esc(S.user.username)}</b></div>
