@@ -284,23 +284,70 @@ start_service() {
   systemctl enable pi-warmer >/dev/null 2>&1
   systemctl enable --now pi-warmer-update.path >/dev/null 2>&1
   systemctl restart pi-warmer
-  local port i
-  port="$(sed -n 's/^PORT=\([0-9]*\).*/\1/p' "$ENV_FILE" | tail -n1)"
-  port="${port:-8420}"
-  for i in $(seq 1 20); do
-    if curl -fs -o /dev/null "http://127.0.0.1:${port}/api/auth/status"; then
-      local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-      echo
-      log "pi-warmer is running and will start at boot."
-      echo "    Open http://${ip:-localhost}:${port} and create the administrator account."
-      echo "    Logs:    journalctl -u pi-warmer -f"
-      echo "    Update:  sudo $APP_DIR/scripts/install.sh update"
-      return
+  if wait_healthy; then
+    local port ip
+    port="$(service_port)"
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    echo
+    log "pi-warmer is running and will start at boot."
+    echo "    Open http://${ip:-localhost}:${port} and create the administrator account."
+    echo "    Logs:    journalctl -u pi-warmer -f"
+    echo "    Update:  from Settings in the web interface, or sudo $APP_DIR/scripts/install.sh update"
+    return
+  fi
+  journalctl -u pi-warmer -n 20 --no-pager >&2 || true
+  die "pi-warmer did not start. See the log above (journalctl -u pi-warmer)."
+}
+
+service_port() {
+  local port
+  port="$(sed -n 's/^PORT=\([0-9]*\).*/\1/p' "$ENV_FILE" 2>/dev/null | tail -n1)"
+  echo "${port:-8420}"
+}
+
+# True once pi-warmer answers HTTP, and still answers a few seconds later
+# (a version that crashes right after start-up counts as not healthy).
+wait_healthy() {
+  local url i
+  url="http://127.0.0.1:$(service_port)/api/auth/status"
+  for i in $(seq 1 30); do
+    if curl -fs -o /dev/null "$url"; then
+      sleep 5
+      curl -fs -o /dev/null "$url" && return 0
     fi
     sleep 1
   done
-  journalctl -u pi-warmer -n 20 --no-pager >&2 || true
-  die "pi-warmer did not start. See the log above (journalctl -u pi-warmer)."
+  return 1
+}
+
+# Puts commit $1 back after a failed update and restores the database snapshot the
+# web interface took when it asked for the update. Only a snapshot from the last
+# few minutes is used, so an old one can never replace newer data.
+rollback() {
+  local old="$1" backup
+  log "Rolling back to $old"
+  systemctl stop pi-warmer || true
+  git -C "$APP_DIR" cat-file -e "$old^{commit}" 2>/dev/null \
+    || git -C "$APP_DIR" fetch --quiet --depth 1 origin "$old" \
+    || return 1
+  git -C "$APP_DIR" reset --quiet --hard "$old" || return 1
+  backup="$(ls -t "$DATA_DIR"/update-backups/pi-warmer_*.db 2>/dev/null | head -n1 || true)"
+  if [ -n "$backup" ] && [ "$(stat -c %Y "$backup")" -ge $(( ${STARTED_AT%000} - 600 )) ]; then
+    log "Restoring the database from $backup"
+    # The data directory belongs to the service user, so copy as that user:
+    # root writing there could be redirected by a planted symlink.
+    if command -v runuser >/dev/null 2>&1; then
+      rm -f -- "$DATA_DIR/pi-warmer.db-wal" "$DATA_DIR/pi-warmer.db-shm"
+      runuser -u "$SERVICE_USER" -- cp -f -- "$backup" "$DATA_DIR/pi-warmer.db" \
+        || warn "Could not restore the database; starting with the current one."
+    else
+      warn "runuser is missing, so the database was not restored."
+    fi
+  else
+    warn "No database snapshot from this update was found; starting with the current database."
+  fi
+  systemctl start pi-warmer
+  wait_healthy
 }
 
 do_install() {
@@ -368,7 +415,16 @@ do_self_update() {
     fi
   else
     new="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo)"
-    write_status failed "$old" "$new" "The update failed. See $UPDATER_DIR/last.log or journalctl -u pi-warmer-update"
+    local logs="See $UPDATER_DIR/last.log or journalctl -u pi-warmer-update"
+    if [ -z "$new" ] || [ "$new" = "$old" ]; then
+      # Failed before the new code was in place; the running version is untouched.
+      systemctl is-active --quiet pi-warmer || systemctl start pi-warmer || true
+      write_status failed "$old" "$new" "The update could not be downloaded or installed. $logs"
+    elif rollback "$old"; then
+      write_status rolled-back "$old" "$new" "Version ${new:0:7} did not start, so pi-warmer went back to ${old:0:7}. $logs"
+    else
+      write_status failed "$old" "$new" "Version ${new:0:7} did not start and going back to ${old:0:7} failed too. $logs"
+    fi
     exit 1
   fi
 }

@@ -66,6 +66,8 @@ pi-warmer checks GitHub once a day for new commits on the branch it was installe
 
 **Update now** downloads the update and restarts pi-warmer. The service can't change its own files, so it doesn't update itself: it writes the request file `/var/lib/pi-warmer/update-request`, and the `pi-warmer-update.path` systemd unit sees it and runs `install.sh self-update` as root. The updater ignores what the file says and always updates from the checkout's own repository and branch. Its last result is in `/var/lib/pi-warmer-updater/status.json` and its output in `/var/lib/pi-warmer-updater/last.log` and `journalctl -u pi-warmer-update`.
 
+Before asking for an update, pi-warmer copies its database to `/var/lib/pi-warmer/update-backups/` (the newest three are kept). If the new version doesn't start and keep answering, the updater goes back to the previous commit, restores that copy, and starts pi-warmer again. **Settings** then shows the update as rolled back.
+
 On a machine installed before the updater existed, run `sudo /opt/pi-warmer/scripts/install.sh update` once to add it. When pi-warmer runs from a checkout, **Settings** shows that an update is available, and you update with `git pull` and a restart.
 
 ### Run from a checkout

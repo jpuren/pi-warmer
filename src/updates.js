@@ -11,10 +11,14 @@
 // starts pi-warmer-update.service, which runs `install.sh self-update` and
 // restarts pi-warmer. That service reports progress in
 // /var/lib/pi-warmer-updater/status.json, which we can read but not write.
+//
+// Before asking, we snapshot the database into <data>/update-backups/. If the
+// new version doesn't come up, the updater puts the previous commit back and
+// restores that snapshot, in case the new version had already changed the schema.
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
-import { getSetting, setSetting } from './db.js';
+import { db, getSetting, setSetting } from './db.js';
 import { rawRequest } from './pihole.js';
 import { bus } from './events.js';
 import { HttpError } from './http.js';
@@ -24,6 +28,8 @@ const CHECK_EVERY_MS = 24 * 3600 * 1000;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const REQUEST_FILE = path.join(config.dataDir, 'update-request');
 const STATUS_FILE = path.join(process.env.PIWARMER_UPDATER_STATE || '/var/lib/pi-warmer-updater', 'status.json');
+const BACKUP_DIR = path.join(config.dataDir, 'update-backups');
+const BACKUPS_KEPT = 3;
 
 const pkgVersion = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(config.root, 'package.json'), 'utf8')).version || null; } catch { return null; }
@@ -161,6 +167,18 @@ export const pendingRequest = () => readJsonFile(REQUEST_FILE);
 const RUNNING_STALE_MS = 20 * 60 * 1000;
 const isRunning = (st) => st?.state === 'running' && Date.now() - st.started_at < RUNNING_STALE_MS;
 
+// A consistent copy of the live database (WAL included), for the updater to
+// restore if it has to roll back. Keeps the newest few.
+function backupDatabase(sha) {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(BACKUP_DIR, `pi-warmer_${stamp}_${(sha || 'unknown').slice(0, 7)}.db`);
+  db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  const old = fs.readdirSync(BACKUP_DIR).filter((f) => /^pi-warmer_.*\.db$/.test(f)).sort().reverse().slice(BACKUPS_KEPT);
+  for (const f of old) fs.rmSync(path.join(BACKUP_DIR, f), { force: true });
+  return file;
+}
+
 // Ask the root updater to update to the latest commit on our branch.
 export function requestUpdate({ username, busy }) {
   if (updaterMode() !== 'systemd') throw new HttpError(400, 'One-click updates need the systemd updater. Run the install script once to set it up.');
@@ -168,7 +186,9 @@ export function requestUpdate({ username, busy }) {
   if (busy) throw new HttpError(409, busy);
   const info = gitInfo();
   const c = lastCheck();
-  const req = { requested_at: Date.now(), by: username || null, from: info?.sha || null, to: c?.latest || null };
+  if (fs.existsSync(REQUEST_FILE)) throw new HttpError(409, 'An update has already been requested');
+  const backup = backupDatabase(info?.sha);
+  const req = { requested_at: Date.now(), by: username || null, from: info?.sha || null, to: c?.latest || null, backup: path.basename(backup) };
   try {
     fs.writeFileSync(REQUEST_FILE, `${JSON.stringify(req)}\n`, { flag: 'wx', mode: 0o600 });
   } catch (e) {
