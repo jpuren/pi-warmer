@@ -35,6 +35,7 @@ export const DEFAULT_PAIR_SCOPE = {
   config: [],
   runGravity: true,
 };
+
 export function normalizeScope(s) {
   const src = s && typeof s === 'object' ? s : DEFAULT_SCOPE;
   const g = src.gravity && typeof src.gravity === 'object' ? src.gravity : {};

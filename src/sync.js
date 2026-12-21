@@ -218,6 +218,7 @@ async function openSource(inst, scope, clusterId) {
   const client = clientFor(inst);
   return { inst, client, scope, fp: await fingerprint(client, scope), zip: null, backupId: null };
 }
+
 // Bring one target in line with a source for a scope: back up, import, apply
 // config, verify. Never throws; problems are reported in the returned `r`.
 async function replicate(src, target, scope, { clusterId, force }) {
@@ -234,6 +235,7 @@ async function replicate(src, target, scope, { clusterId, force }) {
     changed = true;
     const gravityDiff = diff.filter((p) => !p.startsWith('config:'));
     const configDiff = diff.filter((p) => p.startsWith('config:')).map((p) => p.slice(7));
+
     if (gravityDiff.length) {
       if (!src.zip) {
         progress(clusterId, src.inst.id, 'exporting');
@@ -253,6 +255,7 @@ async function replicate(src, target, scope, { clusterId, force }) {
         r.actions.push('Gravity rebuilt');
       }
     }
+
     if (configDiff.length) {
       progress(clusterId, target.id, 'config');
       const patch = {};
@@ -262,6 +265,7 @@ async function replicate(src, target, scope, { clusterId, force }) {
       // Some config changes restart FTL's resolver; give it a moment.
       await tc.waitUntilUp(60000).catch(() => {});
     }
+
     progress(clusterId, target.id, 'verifying');
     remaining = diffParts(src.fp, await fingerprint(tc, scope));
     if (remaining.length) {
@@ -279,6 +283,7 @@ async function replicate(src, target, scope, { clusterId, force }) {
   }
   return { r, changed, remaining };
 }
+
 export async function syncCluster(clusterId, { trigger = 'manual', force = false } = {}) {
   if (running.has(clusterId)) throw new HttpError(409, 'A sync is already running for this cluster');
   running.add(clusterId);

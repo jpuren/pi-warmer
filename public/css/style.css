@@ -450,6 +450,7 @@ input.num-sm { width: 64px; padding: 4px 6px; font-size: 12px; }
 .tabs button.on { border-color: var(--cyan); color: #fff; background: rgba(0, 240, 255, 0.12); }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
 .toolbar select, .toolbar input[type=text] { width: auto; min-width: 180px; }
+
 .stats-row { display: flex; flex-wrap: wrap; }
 .stats-row .stat { flex: 1; min-width: 140px; }
 .gap-s { height: 10px; }

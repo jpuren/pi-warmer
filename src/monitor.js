@@ -25,6 +25,7 @@ const MAX_UPSTREAM_NODES = 10;
 const REFUSE_WINDOW_MS = 60 * 1000;
 const REFUSE_MIN_COUNT = 20; // refused replies inside the window before it counts
 const REFUSE_MIN_RATIO = 0.5; // ...and they must be this share of the new queries
+
 function trackRefusals(s, replies, total, now) {
   const refused = Number(replies?.REFUSED) || 0;
   const last = s.lastCounts;
@@ -39,7 +40,9 @@ function trackRefusals(s, replies, total, now) {
   s.refused = { count: r, ratio, windowSec: win.length ? Math.round((now - win[0].t) / 1000) + 1 : 0 };
   s.refuseFlag = r >= REFUSE_MIN_COUNT && ratio >= REFUSE_MIN_RATIO;
 }
+
 const REFUSE_CLIENT_MIN = 5; // refused replies for one client inside the window before it counts as throttled
+
 // Who is being refused? Asks the query log for recent REFUSED replies, but only
 // when the counter says there are some, so a healthy Pi-hole costs nothing extra.
 async function refusedClients(c, now) {
@@ -59,6 +62,7 @@ async function refusedClients(c, now) {
     return null; // filter unsupported or query log unavailable: fall back to counters only
   }
 }
+
 // Two different problems share the REFUSED reply:
 //   refusing   the server refuses most queries from everyone (overload / capacity): an outage
 //   throttled  one or a few clients are refused (rate limiting) while the server still answers others
@@ -90,6 +94,7 @@ async function classifyRefusals(s, c, inst, now) {
   // When the whole server is refusing, per-client alerts would only repeat the same problem.
   s.throttled = hot.length && !serverWide ? hot.map((x) => ({ ...x })) : null;
 }
+
 const ema = (prev, next, k = 0.35) => (prev == null || !Number.isFinite(prev) ? next : prev + (next - prev) * k);
 
 async function pollOne(inst) {

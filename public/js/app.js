@@ -238,6 +238,7 @@ const VIEWS = {
 
 // Shared helpers handed to the view modules in views.js.
 const viewCtx = () => ({ S, $, $$, esc, api, toast, openModal, confirmModal, ago, when, num, pct, applyColors, clusterCache, instanceCache, loadData });
+
 function renderShell() {
   $('#app').innerHTML = `
     <div class="shell">
@@ -1084,12 +1085,14 @@ function dnsBadge(d) {
   const up = p.upstream && !p.upstream.ok ? ` <span class="badge warn plain">upstream: ${esc(p.upstream.error)}</span>` : '';
   return ` <span class="dim small">· DNS ${p.ms} ms</span>${up}`;
 }
+
 function dnsRows(d) {
   const p = d.dns;
   if (!p) return '<dt>DNS probe</dt><dd class="dim">not run yet</dd>';
   return `<dt>DNS probe</dt><dd>${p.ok ? `answers in ${p.ms} ms` : `<span class="err-text">${esc(p.error)}</span>`} <span class="dim small">${ago(p.at)}</span></dd>
     ${p.upstream ? `<dt>New lookups</dt><dd>${p.upstream.ok ? `${p.upstream.ms} ms` : `<span class="err-text">${esc(p.upstream.error)}</span>`}</dd>` : ''}`;
 }
+
 function updateInstanceStatus() {
   for (const tr of $$('#inst-body tr[data-inst]')) {
     const d = S.snapshot?.instances.find((i) => i.id === Number(tr.dataset.inst));

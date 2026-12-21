@@ -310,6 +310,7 @@ export function buildRouter() {
     refreshSnapshot();
     return p;
   });
+
   // ---------- alerts ----------
   r.on('GET', '/api/alerts', () => listAlerts());
   r.on('GET', '/api/alerts/config', () => alertConfig());
@@ -322,11 +323,13 @@ export function buildRouter() {
   });
   r.on('PUT', '/api/alerts/channels/:id', async ({ req, params }) => Channels.save(idParam(params.id), await readJson(req)));
   r.on('DELETE', '/api/alerts/channels/:id', ({ params }) => { Channels.remove(idParam(params.id)); return { ok: true }; });
+
   // ---------- query insights ----------
   r.on('GET', '/api/insights', ({ query }) => getInsights({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
     force: query.get('refresh') === '1',
   }));
+
   // ---------- local DNS records ----------
   const recordTarget = (query, body) => {
     const cluster = body?.cluster ?? query?.get('cluster');
@@ -339,6 +342,7 @@ export function buildRouter() {
     const d = await readJson(req);
     return saveRecords(recordTarget(null, d), d);
   });
+
   // ---------- sync log ----------
   r.on('GET', '/api/sync-log', ({ query }) => SyncLog.list({
     clusterId: query.get('cluster') ? idParam(query.get('cluster')) : null,
