@@ -309,7 +309,7 @@ export async function renderAlerts(root, ctx) {
       <button class="btn sm" data-act="test">Send test</button>
       <button class="btn sm ghost" data-act="edit">Edit</button>
       <button class="btn sm ghost" data-act="delete">Delete</button></div>`).join('')
-      : '<div class="pad-h pb dim">No channels yet. Alerts still appear here, but nothing will be sent until you add one (ntfy, Discord, Slack or a webhook).</div>';
+      : '<div class="pad-h pb dim">No channels yet. Alerts still appear here, but nothing will be sent until you add one (ntfy, Discord, Slack, Teams or a webhook).</div>';
   };
   drawChannels();
   const reloadChannels = async () => { channels = (await api('GET', '/alerts/config')).channels; drawChannels(); };

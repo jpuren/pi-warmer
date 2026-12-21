@@ -24,6 +24,11 @@ export const CHANNEL_TYPES = {
     hint: 'An incoming-webhook URL (Slack, Mattermost, Rocket.Chat and others accept the same payload).',
     fields: [{ key: 'url', label: 'Webhook URL', secret: true, required: true, url: true, placeholder: 'https://hooks.slack.com/services/…' }],
   },
+  teams: {
+    label: 'Microsoft Teams',
+    hint: 'A Teams Workflows webhook URL (Channel → Workflows → "Post to a channel when a webhook request is received"). Sent as an Adaptive Card.',
+    fields: [{ key: 'url', label: 'Webhook URL', secret: true, required: true, url: true, placeholder: 'https://prod-00.westus.logic.azure.com/workflows/…' }],
+  },
   webhook: {
     label: 'Generic webhook',
     hint: 'POSTs a JSON body: { event, state, severity, kind, title, detail, instance, cluster, at }.',
@@ -92,6 +97,30 @@ const SENDERS = {
   },
   slack(cfg, e) {
     return post(cfg.url, { json: { text: `${ICON[e.state === 'firing' ? e.severity : e.state] || ''} *${headline(e)}*\n${bodyText(e)}`.trim() } });
+  },
+  teams(cfg, e) {
+    const state = e.state === 'firing' ? e.severity : e.state;
+    const color = { critical: 'Attention', warning: 'Warning', resolved: 'Good', info: 'Accent', test: 'Accent' }[state] || 'Default';
+    const footer = [e.cluster, e.instance].filter(Boolean).join(' · ') || 'pi-warmer';
+    return post(cfg.url, {
+      json: {
+        type: 'message',
+        attachments: [{
+          contentType: 'application/vnd.microsoft.card.adaptive',
+          contentUrl: null,
+          content: {
+            $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+            type: 'AdaptiveCard',
+            version: '1.4',
+            body: [
+              { type: 'TextBlock', text: `${ICON[state] || ''} ${headline(e)}`.trim(), weight: 'Bolder', size: 'Medium', wrap: true, color },
+              { type: 'TextBlock', text: bodyText(e), wrap: true },
+              { type: 'TextBlock', text: `${footer} · ${new Date(e.at).toISOString()}`, wrap: true, isSubtle: true, size: 'Small', spacing: 'Medium' },
+            ],
+          },
+        }],
+      },
+    });
   },
   webhook(cfg, e) {
     return post(cfg.url, {

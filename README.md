@@ -179,7 +179,7 @@ A problem must last for the rule's wait time before an alert opens, and must be 
 
 **Refused queries.** Pi-hole keeps only running totals of reply types, so pi-warmer measures how fast the REFUSED total grows compared with all new queries over one minute. If it grows fast, pi-warmer reads the recent REFUSED entries from the query log to see which clients are affected. If one client accounts for nearly all of them and the DNS probe still works, pi-warmer reports that client as rate-limited. Otherwise it reports that the Pi-hole is refusing queries, and the Pi-hole turns red in the network view. pi-warmer reads the query log only while refusals are happening.
 
-**Channels.** pi-warmer can send alerts to ntfy, Discord, Slack (and compatible services such as Mattermost), or any URL that accepts a JSON POST. It encrypts webhook URLs and tokens and never sends them back to the browser. Use **Send test** to check a channel.
+**Channels.** pi-warmer can send alerts to ntfy, Discord, Slack (and compatible services such as Mattermost), Microsoft Teams (Workflows webhook, sent as an Adaptive Card), or any URL that accepts a JSON POST. It encrypts webhook URLs and tokens and never sends them back to the browser. Use **Send test** to check a channel.
 
 ### DNS probes
 
@@ -245,7 +245,7 @@ src/pihole.js        Pi-hole v6 API client
 src/monitor.js       Polling, traffic snapshot, refusal detection
 src/probe.js         DNS probes
 src/alerts.js        Alert rules, engine, channels, history
-src/notify.js        ntfy, Discord, Slack, and webhook senders
+src/notify.js        ntfy, Discord, Slack, Teams, and webhook senders
 src/insights.js      Merged top domains and clients
 src/dns-records.js   Local DNS and CNAME editor
 src/sync.js          Drift checks, sync, pairing, scheduler
