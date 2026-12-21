@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<defs><radialGradient id="g-lime"><stop offset="0" stop-color="#39ff88" stop-opacity="0.6"/><stop offset="0.4" stop-color="#39ff88" stop-opacity="0.2"/><stop offset="1" stop-color="#39ff88" stop-opacity="0"/></radialGradient><radialGradient id="g-amber"><stop offset="0" stop-color="#ffb020" stop-opacity="0.6"/><stop offset="0.4" stop-color="#ffb020" stop-opacity="0.2"/><stop offset="1" stop-color="#ffb020" stop-opacity="0"/></radialGradient><radialGradient id="g-red"><stop offset="0" stop-color="#ff3860" stop-opacity="0.6"/><stop offset="0.4" stop-color="#ff3860" stop-opacity="0.2"/><stop offset="1" stop-color="#ff3860" stop-opacity="0"/></radialGradient><radialGradient id="g-grey"><stop offset="0" stop-color="#5a6e82" stop-opacity="0.6"/><stop offset="0.4" stop-color="#5a6e82" stop-opacity="0.2"/><stop offset="1" stop-color="#5a6e82" stop-opacity="0"/></radialGradient></defs>
+<rect width="32" height="32" rx="8" fill="#060c1a"/>
+<circle cx="16" cy="16" r="10" fill="rgba(6,12,26,0.96)" stroke="#ffb020" stroke-width="2.4"/>
+<path d="M16 11V20.5M12.2 16.8L16 20.8L19.8 16.8" fill="none" stroke="#ffb020" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

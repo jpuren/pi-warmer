@@ -228,12 +228,38 @@ pi-warmer can't install updates, because the Pi-hole API has no update action. R
 
 The network view draws traffic as site, then subnet, then Pi-hole, then upstream. Thicker, brighter lines mean more traffic.
 
-- **Nodes.** Each Pi-hole is a server icon. The top light shows overall health (green, amber for a warning, red for down or refusing queries) and the bottom light shows whether it answers DNS. A master has a crown. A slave has a down-arrow badge colored by its sync state: green in sync, amber drift, red error. An offline Pi-hole is crossed out.
+- **Nodes.** Each Pi-hole is a server icon inside a hexagon. See [Pi-hole icons](#pi-hole-icons).
 - **Sites.** Each cluster lists the sites it serves and their subnets. pi-warmer matches each client to the most specific subnet that contains it. Clients that match no subnet are grouped by /24 (IPv4) or /64 (IPv6) under **Unmapped**, where you can assign them to a site.
 - **Client data.** pi-warmer uses each Pi-hole's top 250 clients. Other traffic shows as **Unattributed**.
 - **Limits.** The view shows the 18 busiest subnets and folds the rest into a "+N more subnets" node for each site.
 - **Connection loss.** If updates stop for three poll intervals (at least 15 seconds), a banner appears, the data turns gray, and the page reconnects on its own.
 - **Performance.** The view is a single canvas. If frames take longer than about 26 ms, it reduces visual quality until performance recovers. Add `?perf` to the URL to show the frame rate.
+
+### Pi-hole icons
+
+Each Pi-hole's server icon has two lights. The top light shows overall health. The bottom light shows whether the Pi-hole answers the DNS probe.
+
+| Icon | Top / bottom | Meaning |
+| :---: | --- | --- |
+| <img src="docs/icons/healthy.svg" width="72" alt="Green top light, green bottom light"> | Green / green | Healthy. It answers DNS and its upstream resolvers answer too. |
+| <img src="docs/icons/warning.svg" width="72" alt="Amber top light, green bottom light"> | Amber / green | DNS works, but something needs attention: sync drift, a sync error, rate limiting, or blocking turned off. |
+| <img src="docs/icons/upstream-failing.svg" width="72" alt="Amber top light, amber bottom light"> | Amber / amber | It answers queries, but its upstream resolvers don't. |
+| <img src="docs/icons/dns-failing.svg" width="72" alt="Amber top light, red bottom light"> | Amber / red | Its API is reachable, but it fails the DNS probe. |
+| <img src="docs/icons/no-probe.svg" width="72" alt="Green top light, grey bottom light"> | Green / grey | Healthy, but no DNS probe result yet. |
+| <img src="docs/icons/refusing.svg" width="72" alt="Red server with red lights"> | Red server | Refusing queries. The label shows the share refused, such as `REFUSING 40%`. |
+| <img src="docs/icons/offline.svg" width="72" alt="Red server, crossed out"> | Red, crossed out | Offline: pi-warmer can't reach it. The label says `OFFLINE`, or `DISABLED` if you turned the instance off. |
+
+A badge on the top-right corner of the hexagon shows the Pi-hole's role.
+
+| Badge | Meaning |
+| :---: | --- |
+| <img src="docs/icons/crown.svg" width="32" alt="Gold crown"> | Master. Its hexagon also has a thicker double outline. |
+| <img src="docs/icons/slave-lime.svg" width="32" alt="Green down-arrow badge"> | Slave, in sync with its master. |
+| <img src="docs/icons/slave-amber.svg" width="32" alt="Amber down-arrow badge"> | Slave with drift: its settings differ from the master's. |
+| <img src="docs/icons/slave-red.svg" width="32" alt="Red down-arrow badge"> | Slave whose last sync check failed. |
+| <img src="docs/icons/slave-grey.svg" width="32" alt="Grey down-arrow badge"> | Slave that hasn't been checked yet. |
+
+The hexagon is outlined in the cluster's color. It turns red and flickers when the Pi-hole is offline or refusing queries. The magenta arc around it shows the share of queries blocked.
 
 ## Security
 
@@ -268,6 +294,8 @@ src/routes.js        REST API and event stream
 public/              Web interface (plain JavaScript)
 mock/mock-pihole.js  Fake Pi-holes for development
 scripts/install.sh   Linux installer (systemd service)
+scripts/readme-icons.mjs  Draws the README's network view icons
+docs/icons/          Network view icons shown in this README
 ```
 
 ## Trademarks
