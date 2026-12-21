@@ -94,7 +94,10 @@ export function updaterMode() {
 }
 
 async function github(p) {
-  const res = await rawRequest(`https://api.github.com${p}`, {
+  // GitHub serves unauthenticated API responses with "public, s-maxage=60", so its
+  // CDN can answer a check made just after a push with the result from before it.
+  // A unique query string makes every check reach the API.
+  const res = await rawRequest(`https://api.github.com${p}${p.includes('?') ? '&' : '?'}_=${Date.now()}`, {
     headers: { 'User-Agent': 'pi-warmer', Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
     timeout: 15000,
   });

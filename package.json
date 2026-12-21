@@ -1,6 +1,6 @@
 {
   "name": "pi-warmer",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Keep Pi-hole v6 servers in sync, back them up and monitor them from one web interface.",
   "type": "module",
   "main": "server.js",
