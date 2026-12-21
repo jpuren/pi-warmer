@@ -1,19 +1,29 @@
-// Self-update, step 1: find out whether a newer pi-warmer is on GitHub.
+// Self-update.
 //
-// The running version is the commit checked out in the app directory, read
-// straight from .git (no git binary needed). Once a day, or on request, we ask
-// the GitHub API how far that commit is behind the same branch on the origin
+// Checking: the running version is the commit checked out in the app directory,
+// read straight from .git (no git binary needed). Once a day, or on request, we
+// ask the GitHub API how far that commit is behind the same branch on the origin
 // repository. The result is stored in the settings table so it survives restarts.
+//
+// Applying: the service runs as an unprivileged user and cannot write its own
+// code, so it only asks. It writes <data>/update-request; a root systemd path
+// unit installed by scripts/install.sh (pi-warmer-update.path) sees the file and
+// starts pi-warmer-update.service, which runs `install.sh self-update` and
+// restarts pi-warmer. That service reports progress in
+// /var/lib/pi-warmer-updater/status.json, which we can read but not write.
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { getSetting, setSetting } from './db.js';
 import { rawRequest } from './pihole.js';
 import { bus } from './events.js';
+import { HttpError } from './http.js';
 
 const DEFAULT_REPO = { owner: 'jpuren', repo: 'pi-warmer' };
 const CHECK_EVERY_MS = 24 * 3600 * 1000;
 const SHA_RE = /^[0-9a-f]{40}$/;
+const REQUEST_FILE = path.join(config.dataDir, 'update-request');
+const STATUS_FILE = path.join(process.env.PIWARMER_UPDATER_STATE || '/var/lib/pi-warmer-updater', 'status.json');
 
 const pkgVersion = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(config.root, 'package.json'), 'utf8')).version || null; } catch { return null; }
@@ -140,6 +150,40 @@ export function lastCheck() {
 
 export const updateAvailable = () => !!lastCheck()?.available;
 
+const readJsonFile = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+
+// The updater's last report: { state: running|ok|failed|rolled-back, from, to, started_at, finished_at, message }.
+export const updaterStatus = () => (updaterMode() === 'systemd' ? readJsonFile(STATUS_FILE) : null);
+
+// A request the updater hasn't picked up yet.
+export const pendingRequest = () => readJsonFile(REQUEST_FILE);
+
+const RUNNING_STALE_MS = 20 * 60 * 1000;
+const isRunning = (st) => st?.state === 'running' && Date.now() - st.started_at < RUNNING_STALE_MS;
+
+// Ask the root updater to update to the latest commit on our branch.
+export function requestUpdate({ username, busy }) {
+  if (updaterMode() !== 'systemd') throw new HttpError(400, 'One-click updates need the systemd updater. Run the install script once to set it up.');
+  if (isRunning(updaterStatus())) throw new HttpError(409, 'An update is already running');
+  if (busy) throw new HttpError(409, busy);
+  const info = gitInfo();
+  const c = lastCheck();
+  const req = { requested_at: Date.now(), by: username || null, from: info?.sha || null, to: c?.latest || null };
+  try {
+    fs.writeFileSync(REQUEST_FILE, `${JSON.stringify(req)}\n`, { flag: 'wx', mode: 0o600 });
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new HttpError(409, 'An update has already been requested');
+    throw e;
+  }
+  console.log(`update requested by ${req.by || 'unknown'} (${req.from?.slice(0, 7)} -> ${req.to?.slice(0, 7) || 'latest'})`);
+  return req;
+}
+
+export function cancelRequest() {
+  if (isRunning(updaterStatus())) throw new HttpError(409, 'The update has already started');
+  fs.rmSync(REQUEST_FILE, { force: true });
+}
+
 export function updateState() {
   const info = gitInfo();
   return {
@@ -150,6 +194,8 @@ export function updateState() {
     appDir: config.root,
     autoCheck: getSetting('update_auto_check', true),
     check: lastCheck(),
+    pending: pendingRequest(),
+    status: updaterStatus(),
   };
 }
 

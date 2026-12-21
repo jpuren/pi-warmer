@@ -15,7 +15,7 @@ import { probeSettings, probeInstance, forgetProbe } from './probe.js';
 import { alertConfig, listAlerts, clearHistory, saveRules, Channels, publicChannel, testChannel, activeCount } from './alerts.js';
 import { getInsights, forgetInsights } from './insights.js';
 import { readRecords, saveRecords } from './dns-records.js';
-import { updateState, checkForUpdate, updateAvailable } from './updates.js';
+import { updateState, checkForUpdate, updateAvailable, requestUpdate, cancelRequest } from './updates.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -104,6 +104,18 @@ export function buildRouter() {
 
   r.on('POST', '/api/update/check', async () => {
     await checkForUpdate();
+    return updateState();
+  });
+
+  r.on('POST', '/api/update/apply', ({ session }) => {
+    // A restart in the middle of a sync could leave a slave half-imported.
+    const syncing = Clusters.list().filter((c) => isRunning(c.id)).map((c) => c.name);
+    requestUpdate({ username: session.username, busy: syncing.length ? `Wait for the sync of ${syncing.join(', ')} to finish` : null });
+    return updateState();
+  });
+
+  r.on('DELETE', '/api/update/request', () => {
+    cancelRequest();
     return updateState();
   });
 

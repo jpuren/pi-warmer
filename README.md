@@ -41,6 +41,7 @@ The script:
 3. Clones pi-warmer into `/opt/pi-warmer`.
 4. Creates a `piwarmer` user with no login shell. The service runs as this user and can write only to `/var/lib/pi-warmer`.
 5. Writes the settings file `/etc/pi-warmer.env` and the service `/etc/systemd/system/pi-warmer.service`, then enables and starts the service.
+6. Installs the updater, which applies updates you start from **Settings** (see [Updates](#updates)).
 
 When it finishes, open `http://<machine address>:8420` and create the administrator account.
 
@@ -49,15 +50,23 @@ When it finishes, open `http://<machine address>:8420` and create the administra
 | View logs | `journalctl -u pi-warmer -f` |
 | Restart | `sudo systemctl restart pi-warmer` |
 | Change settings | Edit `/etc/pi-warmer.env`, then restart. The variables are in [Configuration](#configuration). |
-| Update | `sudo /opt/pi-warmer/scripts/install.sh update` |
+| Update | **Settings > Updates > Update now**, or `sudo /opt/pi-warmer/scripts/install.sh update` |
 | Uninstall | `sudo /opt/pi-warmer/scripts/install.sh uninstall` |
 | Uninstall and delete all data | `sudo /opt/pi-warmer/scripts/install.sh uninstall --purge` |
 
-Updating keeps your settings and data. Uninstalling without `--purge` keeps `/var/lib/pi-warmer` (the database, backups, and encryption key) and `/etc/pi-warmer.env`.
+Updating keeps your settings and data, and stays on the branch and repository you installed from. Uninstalling without `--purge` keeps `/var/lib/pi-warmer` (the database, backups, and encryption key) and `/etc/pi-warmer.env`.
 
 To install a different branch, tag, or fork, or to change the install directory or port, set `PIWARMER_REF`, `PIWARMER_REPO`, `PIWARMER_DIR`, or `PORT` before the command, for example `curl ... | sudo PIWARMER_REF=v1.0.0 bash`.
 
 pi-warmer listens on all interfaces and holds administrator credentials for your Pi-holes. Restrict access with a firewall, or set `HOST=127.0.0.1` in `/etc/pi-warmer.env` and put an HTTPS reverse proxy in front (and set `PIWARMER_SECURE_COOKIES=1`).
+
+#### Updates
+
+pi-warmer checks GitHub once a day for new commits on the branch it was installed from. When there are some, the **Settings** tab gets a dot, and **Settings > Updates** lists them. You can turn the daily check off there.
+
+**Update now** downloads the update and restarts pi-warmer. The service can't change its own files, so it doesn't update itself: it writes the request file `/var/lib/pi-warmer/update-request`, and the `pi-warmer-update.path` systemd unit sees it and runs `install.sh self-update` as root. The updater ignores what the file says and always updates from the checkout's own repository and branch. Its last result is in `/var/lib/pi-warmer-updater/status.json` and its output in `/var/lib/pi-warmer-updater/last.log` and `journalctl -u pi-warmer-update`.
+
+On a machine installed before the updater existed, run `sudo /opt/pi-warmer/scripts/install.sh update` once to add it. When pi-warmer runs from a checkout, **Settings** shows that an update is available, and you update with `git pull` and a restart.
 
 ### Run from a checkout
 

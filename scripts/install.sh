@@ -5,6 +5,9 @@
 #   sudo /opt/pi-warmer/scripts/install.sh update
 #   sudo /opt/pi-warmer/scripts/install.sh uninstall [--purge]
 #
+# "self-update" is run by the pi-warmer-update service when someone clicks
+# Update in the web interface; it is not meant to be run by hand.
+#
 # What install does:
 #   1. Installs git, curl and tar with the system package manager (if missing).
 #   2. Uses the Node.js 22.13+ already on the machine, or downloads the official
@@ -13,27 +16,36 @@
 #   4. Creates an unprivileged "piwarmer" user and the data directory /var/lib/pi-warmer.
 #   5. Writes /etc/pi-warmer.env (kept on later runs) and a hardened systemd unit,
 #      then enables the service so it starts at boot.
+#   6. Installs the updater: pi-warmer-update.path watches for the request file the
+#      web interface writes, and starts pi-warmer-update.service (root) to update.
 #
 # Settings (environment variables):
-#   PIWARMER_REPO  git URL to install from   (default: https://github.com/jpuren/pi-warmer.git)
-#   PIWARMER_REF   branch or tag to install  (default: main)
+#   PIWARMER_REPO  git URL to install from   (default: the existing checkout's origin,
+#                                             else https://github.com/jpuren/pi-warmer.git)
+#   PIWARMER_REF   branch or tag to install  (default: the existing checkout's branch, else main)
 #   PIWARMER_DIR   install directory         (default: /opt/pi-warmer)
 #   PORT           port for a new install    (default: 8420)
 
 set -euo pipefail
 
-REPO="${PIWARMER_REPO:-https://github.com/jpuren/pi-warmer.git}"
-REF="${PIWARMER_REF:-main}"
 APP_DIR="${PIWARMER_DIR:-/opt/pi-warmer}"
+# An update keeps the branch and repository of the existing checkout unless told otherwise.
+REPO="${PIWARMER_REPO:-$(git -C "$APP_DIR" remote get-url origin 2>/dev/null || echo https://github.com/jpuren/pi-warmer.git)}"
+REF="${PIWARMER_REF:-$(git -C "$APP_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || echo main)}"
 DATA_DIR="/var/lib/pi-warmer"
 ENV_FILE="/etc/pi-warmer.env"
 UNIT_FILE="/etc/systemd/system/pi-warmer.service"
+UPDATE_UNIT="/etc/systemd/system/pi-warmer-update.service"
+UPDATE_PATH_UNIT="/etc/systemd/system/pi-warmer-update.path"
+UPDATER_DIR="/var/lib/pi-warmer-updater"     # root-owned; the service can read it, not write it
+REQUEST_FILE="$DATA_DIR/update-request"      # written by the web interface to ask for an update
 SERVICE_USER="piwarmer"
 NODE_MAJOR=22
 NODE_MIN="22.13.0"
 NODE_ROOT="/opt/nodejs"
 TMP_DIR=""
-trap '[ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; true' EXIT
+SELF_COPY=""
+trap '[ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; [ -n "$SELF_COPY" ] && rm -f "$SELF_COPY"; true' EXIT
 
 log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -204,6 +216,8 @@ Group=$SERVICE_USER
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
 Environment=PIWARMER_DATA=$DATA_DIR
+Environment=PIWARMER_UPDATER=systemd
+Environment=PIWARMER_UPDATER_STATE=$UPDATER_DIR
 ExecStart=$NODE_BIN --disable-warning=ExperimentalWarning server.js
 Restart=on-failure
 RestartSec=5
@@ -228,9 +242,47 @@ EOF
   chmod 0644 "$UNIT_FILE"
 }
 
+# The web interface can't update pi-warmer itself (it can't write $APP_DIR), so it
+# writes $REQUEST_FILE and this root path unit runs the update for it. The request
+# file's contents are ignored: the update always comes from the checkout's own
+# origin and branch.
+write_updater_units() {
+  log "Writing $UPDATE_PATH_UNIT and $UPDATE_UNIT"
+  cat > "$UPDATE_PATH_UNIT" <<EOF
+[Unit]
+Description=Watch for pi-warmer update requests from the web interface
+
+[Path]
+PathExists=$REQUEST_FILE
+Unit=pi-warmer-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > "$UPDATE_UNIT" <<EOF
+[Unit]
+Description=Update pi-warmer from its git repository
+Documentation=https://github.com/jpuren/pi-warmer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PIWARMER_DIR=$APP_DIR
+ExecStart=/bin/bash $APP_DIR/scripts/install.sh self-update
+StateDirectory=pi-warmer-updater
+StateDirectoryMode=0755
+TimeoutStartSec=15min
+EOF
+  chmod 0644 "$UPDATE_PATH_UNIT" "$UPDATE_UNIT"
+  mkdir -p "$UPDATER_DIR"
+  chmod 0755 "$UPDATER_DIR"
+}
+
 start_service() {
   systemctl daemon-reload
   systemctl enable pi-warmer >/dev/null 2>&1
+  systemctl enable --now pi-warmer-update.path >/dev/null 2>&1
   systemctl restart pi-warmer
   local port i
   port="$(sed -n 's/^PORT=\([0-9]*\).*/\1/p' "$ENV_FILE" | tail -n1)"
@@ -256,18 +308,78 @@ do_install() {
   check_system
   install_packages
   ensure_node
-  fetch_code
+  if [ "${PIWARMER_FETCHED:-}" != "1" ]; then
+    fetch_code
+    # Finish with the script just fetched, so its unit files and steps apply now
+    # rather than on the next update.
+    if [ -f "$APP_DIR/scripts/install.sh" ]; then
+      [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR" # exec skips the EXIT trap
+      PIWARMER_FETCHED=1 PIWARMER_REF="$REF" PIWARMER_REPO="$REPO" PIWARMER_DIR="$APP_DIR" \
+        exec /bin/bash "$APP_DIR/scripts/install.sh" update
+    fi
+  fi
   create_user
   write_env
   write_unit
+  write_updater_units
   start_service
+}
+
+# Writes $UPDATER_DIR/status.json for the web interface. Messages are fixed text
+# from this script, so they need no JSON escaping.
+STARTED_AT=0
+write_status() { # state from to message
+  local f="$UPDATER_DIR/status.json" finished=null
+  [ "$1" = running ] || finished="$(date +%s)000"
+  printf '{"state":"%s","from":"%s","to":"%s","started_at":%s,"finished_at":%s,"message":"%s"}\n' \
+    "$1" "$2" "$3" "$STARTED_AT" "$finished" "$4" > "$f.tmp"
+  chmod 0644 "$f.tmp"
+  mv -f "$f.tmp" "$f"
+}
+
+# Run by pi-warmer-update.service when the web interface asks for an update.
+do_self_update() {
+  need_root
+  # Fetching replaces this file while bash is still reading it, so run from a copy.
+  if [ "${PIWARMER_SELF_COPY:-}" != "1" ]; then
+    local copy
+    copy="$(mktemp)"
+    cp "$0" "$copy"
+    PIWARMER_SELF_COPY=1 exec /bin/bash "$copy" self-update
+  fi
+  SELF_COPY="$0"
+  # Remove the request first: the path unit starts us again if it is still there.
+  rm -f -- "$REQUEST_FILE"
+  mkdir -p "$UPDATER_DIR"
+  chmod 0755 "$UPDATER_DIR"
+  exec > >(tee "$UPDATER_DIR/last.log") 2>&1
+  STARTED_AT="$(date +%s)000"
+  local old new
+  old="$(git -C "$APP_DIR" rev-parse HEAD)"
+  write_status running "$old" "" "Updating"
+  log "Updating pi-warmer from $old ($REPO $REF)"
+  # A separate process, so that set -e applies and a failure can be reported.
+  if PIWARMER_REF="$REF" PIWARMER_REPO="$REPO" /bin/bash "$0" update; then
+    new="$(git -C "$APP_DIR" rev-parse HEAD)"
+    if [ "$new" = "$old" ]; then
+      write_status ok "$old" "$new" "Already up to date"
+    else
+      write_status ok "$old" "$new" "Updated"
+    fi
+  else
+    new="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo)"
+    write_status failed "$old" "$new" "The update failed. See $UPDATER_DIR/last.log or journalctl -u pi-warmer-update"
+    exit 1
+  fi
 }
 
 do_uninstall() {
   need_root
   log "Stopping and removing the pi-warmer service"
+  systemctl disable --now pi-warmer-update.path >/dev/null 2>&1 || true
   systemctl disable --now pi-warmer >/dev/null 2>&1 || true
-  rm -f "$UNIT_FILE"
+  rm -f "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT"
+  rm -rf "$UPDATER_DIR"
   systemctl daemon-reload
   rm -rf "$APP_DIR"
   if [ "${1:-}" = "--purge" ]; then
@@ -284,6 +396,7 @@ do_uninstall() {
 main() {
   case "${1:-install}" in
     install|update) do_install ;;
+    self-update)    do_self_update ;;
     uninstall)      shift; do_uninstall "${1:-}" ;;
     *) die "Unknown command '$1'. Use: install, update or uninstall [--purge]." ;;
   esac

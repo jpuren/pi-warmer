@@ -1643,11 +1643,27 @@ function updateCommand(u) {
   return `cd ${u.appDir}\ngit pull\n# then restart pi-warmer`;
 }
 
+const UPDATE_STATES = { running: ['busy', 'Updating'], ok: ['ok', 'Updated'], failed: ['err', 'Update failed'], 'rolled-back': ['warn', 'Rolled back'] };
+
+function lastUpdateLine(st) {
+  if (!st || st.state === 'running') return '';
+  const [cls, label] = UPDATE_STATES[st.state] || ['muted', st.state];
+  const range = st.from && st.to && st.from !== st.to ? ` <code>${shortSha(st.from)}</code> → <code>${shortSha(st.to)}</code>` : '';
+  const msg = st.state === 'ok' ? '' : `<br><span class="${st.state === 'failed' ? 'err-text' : 'warn-text'}">${esc(st.message)}</span>`;
+  return `<p class="small">Last update: <span class="badge ${cls}">${label}</span>${range} <span class="dim">${ago(st.finished_at)}</span>${msg}</p>`;
+}
+
+const updating = (u) => !!u.pending || u.status?.state === 'running';
+
 function drawUpdates(el, u) {
   const c = u.check;
   const here = u.current ? `${esc(u.current.branch || 'detached')} @ <code>${shortSha(u.current.sha)}</code>` : 'unknown commit';
   let status;
-  if (!c) status = '<p class="muted small">Not checked yet.</p>';
+  if (updating(u)) {
+    const stuck = u.pending && Date.now() - u.pending.requested_at > 60000;
+    status = `<p class="small"><span class="badge busy">Updating</span> pi-warmer downloads the update and restarts. This page reloads when it's back.</p>
+      ${stuck ? `<p class="warn-text small">The updater hasn't started after a minute. On the server, check <code>systemctl status pi-warmer-update.path</code>.</p>` : ''}`;
+  } else if (!c) status = '<p class="muted small">Not checked yet.</p>';
   else if (c.error) status = `<p class="err-text small">${esc(c.error)}</p><p class="dim small">Last tried ${ago(c.checked_at)}.</p>`;
   else if (!c.available) status = `<p class="small"><span class="badge ok">Up to date</span> <span class="dim">Checked ${ago(c.checked_at)}.</span></p>`;
   else {
@@ -1658,24 +1674,74 @@ function drawUpdates(el, u) {
       <ul class="commit-list small">${c.commits.map((x) => `<li><code>${shortSha(x.sha)}</code> ${esc(x.message)}${x.date ? ` <span class="dim">${ago(x.date)}</span>` : ''}</li>`).join('')}</ul>
       ${c.behind > c.commits.length ? `<p class="dim small">…and ${c.behind - c.commits.length} older.</p>` : ''}
       ${u.mode === 'systemd' ? '' : `<p class="muted small">To update, run:</p><pre class="cmd">${esc(updateCommand(u))}</pre>
-        ${u.mode === 'service' ? '<p class="dim small">Running the install script once also enables one-click updates from this page.</p>' : ''}`}`;
+        ${u.mode === 'service' ? '<p class="dim small">Running the install script also turns on one-click updates on this page.</p>' : ''}`}`;
   }
+  const canApply = u.mode === 'systemd' && c?.available && !updating(u);
   el.innerHTML = `
     <h3>Updates</h3>
     <dl class="kv small"><dt>Version</dt><dd>${esc(u.version || '?')}</dd><dt>Running</dt><dd>${here}</dd>${u.repo ? `<dt>Source</dt><dd>${esc(u.repo)}</dd>` : ''}</dl>
     ${status}
+    ${updating(u) ? '' : lastUpdateLine(u.status)}
     <label class="check"><input type="checkbox" data-act="auto" ${u.autoCheck ? 'checked' : ''}> Check GitHub for updates once a day</label>
     <div class="form-error"></div>
-    <div class="upd-actions"><button class="btn" data-act="check">Check now</button></div>`;
+    <div class="upd-actions">
+      ${canApply ? '<button class="btn primary" data-act="apply">Update now</button>' : ''}
+      ${updating(u) ? (u.pending ? '<button class="btn" data-act="cancel">Cancel</button>' : '') : '<button class="btn" data-act="check">Check now</button>'}
+    </div>`;
   const err = $('.form-error', el);
-  $('[data-act=check]', el).addEventListener('click', async (e) => {
+  const act = (name, fn) => $(`[data-act=${name}]`, el)?.addEventListener('click', async (e) => {
     e.target.disabled = true;
-    e.target.textContent = 'Checking…';
-    try { drawUpdates(el, await api('POST', '/update/check')); } catch (x) { err.textContent = x.message; e.target.disabled = false; e.target.textContent = 'Check now'; }
+    try { await fn(e); } catch (x) { err.textContent = x.message; e.target.disabled = false; }
   });
+  act('check', async (e) => {
+    e.target.textContent = 'Checking…';
+    drawUpdates(el, await api('POST', '/update/check'));
+  });
+  act('apply', async () => {
+    const n = c.behind || 1;
+    const ok = await confirmModal('Update pi-warmer',
+      `pi-warmer downloads ${n} new commit${n === 1 ? '' : 's'} from <b>${esc(u.repo)}</b> and restarts. Monitoring, syncs and scheduled backups pause for up to a minute.`,
+      'Update now');
+    if (!ok) { $('[data-act=apply]', el).disabled = false; return; }
+    const next = await api('POST', '/update/apply');
+    drawUpdates(el, next);
+    watchUpdate(el, next.pending.requested_at);
+  });
+  act('cancel', async () => drawUpdates(el, await api('DELETE', '/update/request')));
   $('[data-act=auto]', el).addEventListener('change', async (e) => {
     try { await api('PUT', '/settings', { update_auto_check: e.target.checked }); } catch (x) { err.textContent = x.message; }
   });
+  if (updating(u)) watchUpdate(el, u.pending?.requested_at || u.status.started_at);
+}
+
+// Poll while the updater works. The server goes away while it restarts, so
+// failed requests are expected; the update is done once the updater reports a
+// finished run that started after the request.
+let updateWatch = null;
+function watchUpdate(el, since) {
+  if (updateWatch) return;
+  const giveUp = Date.now() + 20 * 60 * 1000;
+  updateWatch = setInterval(async () => {
+    let u;
+    try { u = await api('GET', '/update'); } catch { return; }
+    const st = u.status;
+    const done = !u.pending && st && st.state !== 'running' && st.started_at >= since - 5000;
+    if (!done) {
+      if (Date.now() > giveUp) { clearInterval(updateWatch); updateWatch = null; }
+      if (el.isConnected) drawUpdates(el, u);
+      return;
+    }
+    clearInterval(updateWatch);
+    updateWatch = null;
+    if (st.state === 'ok') {
+      toast(st.from === st.to ? 'pi-warmer was already up to date' : `pi-warmer updated to ${shortSha(st.to)}. Reloading…`, 'ok');
+      // The browser still has the old page; load the new one.
+      if (st.from !== st.to) { setTimeout(() => location.reload(), 1500); return; }
+    } else {
+      toast(`pi-warmer update ${st.state === 'rolled-back' ? 'was rolled back' : 'failed'}: ${st.message}`, 'err', 10000);
+    }
+    if (el.isConnected) drawUpdates(el, u);
+  }, 2000);
 }
 
 // ------------------------------------------------------------------ boot
