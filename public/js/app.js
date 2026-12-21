@@ -304,6 +304,11 @@ function startLive() {
     if (nav) { nav.classList.toggle('has-dot', n > 0); nav.classList.toggle('alert', n > 0); nav.title = n ? `${n} active alert${n === 1 ? '' : 's'}` : ''; }
     if (changed && S.view === 'alerts') refreshAlerts(viewCtx());
   });
+  es.addEventListener('update', (e) => {
+    S.updateAvailable = !!JSON.parse(e.data).available;
+    const nav = $('.nav a[data-view=settings]');
+    if (nav) { nav.classList.toggle('has-dot', S.updateAvailable); nav.title = S.updateAvailable ? 'A pi-warmer update is available' : ''; }
+  });
   es.addEventListener('cluster-status', (e) => {
     const d = JSON.parse(e.data);
     const c = S.snapshot?.clusters.find((x) => x.id === d.clusterId);
@@ -1570,7 +1575,7 @@ function activityDetail(l, statusBadge) {
 
 // ------------------------------------------------------------------ settings
 async function renderSettings(root) {
-  const settings = await api('GET', '/settings');
+  const [settings, upd] = await Promise.all([api('GET', '/settings'), api('GET', '/update')]);
   root.innerHTML = `
     <div class="page">
       <div class="page-head"><div><h1>Settings</h1></div></div>
@@ -1595,6 +1600,7 @@ async function renderSettings(root) {
           <div class="form-error"></div>
           <button class="btn primary" type="submit">Update password</button>
         </form>
+        <div class="panel pad" id="updates"></div>
         <div class="panel pad">
           <h3>About</h3>
           <p class="muted small">pi-warmer keeps Pi-hole v6 resolvers in step. Each cluster has one authoritative master; drift on slaves is detected by
@@ -1613,6 +1619,7 @@ async function renderSettings(root) {
     });
   };
   $('[data-act=wizard]', root).addEventListener('click', startWizard);
+  drawUpdates($('#updates', root), upd);
   bind('#f-settings', async (f) => {
     await api('PUT', '/settings', {
       poll_interval: Number(f.poll_interval.value), backup_retention: Number(f.backup_retention.value),
@@ -1625,6 +1632,49 @@ async function renderSettings(root) {
     await api('POST', '/auth/password', { current: f.current.value, next: f.next.value });
     f.reset();
     toast('Password updated', 'ok');
+  });
+}
+
+// ------------------------------------------------------------------ pi-warmer updates
+const shortSha = (sha) => (sha ? sha.slice(0, 7) : '?');
+
+function updateCommand(u) {
+  if (u.mode === 'service') return `sudo ${u.appDir}/scripts/install.sh update`;
+  return `cd ${u.appDir}\ngit pull\n# then restart pi-warmer`;
+}
+
+function drawUpdates(el, u) {
+  const c = u.check;
+  const here = u.current ? `${esc(u.current.branch || 'detached')} @ <code>${shortSha(u.current.sha)}</code>` : 'unknown commit';
+  let status;
+  if (!c) status = '<p class="muted small">Not checked yet.</p>';
+  else if (c.error) status = `<p class="err-text small">${esc(c.error)}</p><p class="dim small">Last tried ${ago(c.checked_at)}.</p>`;
+  else if (!c.available) status = `<p class="small"><span class="badge ok">Up to date</span> <span class="dim">Checked ${ago(c.checked_at)}.</span></p>`;
+  else {
+    status = `<p class="small"><span class="badge upd">Update available</span>
+        ${c.behind ? `${c.behind} new commit${c.behind === 1 ? '' : 's'} on ${esc(c.branch)}` : `${esc(c.branch)} is now at <code>${shortSha(c.latest)}</code>`}.
+        <span class="dim">Checked ${ago(c.checked_at)}.</span></p>
+      ${c.diverged ? '<p class="warn-text small">This copy has changes that are not on GitHub. Updating replaces them.</p>' : ''}
+      <ul class="commit-list small">${c.commits.map((x) => `<li><code>${shortSha(x.sha)}</code> ${esc(x.message)}${x.date ? ` <span class="dim">${ago(x.date)}</span>` : ''}</li>`).join('')}</ul>
+      ${c.behind > c.commits.length ? `<p class="dim small">…and ${c.behind - c.commits.length} older.</p>` : ''}
+      ${u.mode === 'systemd' ? '' : `<p class="muted small">To update, run:</p><pre class="cmd">${esc(updateCommand(u))}</pre>
+        ${u.mode === 'service' ? '<p class="dim small">Running the install script once also enables one-click updates from this page.</p>' : ''}`}`;
+  }
+  el.innerHTML = `
+    <h3>Updates</h3>
+    <dl class="kv small"><dt>Version</dt><dd>${esc(u.version || '?')}</dd><dt>Running</dt><dd>${here}</dd>${u.repo ? `<dt>Source</dt><dd>${esc(u.repo)}</dd>` : ''}</dl>
+    ${status}
+    <label class="check"><input type="checkbox" data-act="auto" ${u.autoCheck ? 'checked' : ''}> Check GitHub for updates once a day</label>
+    <div class="form-error"></div>
+    <div class="upd-actions"><button class="btn" data-act="check">Check now</button></div>`;
+  const err = $('.form-error', el);
+  $('[data-act=check]', el).addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Checking…';
+    try { drawUpdates(el, await api('POST', '/update/check')); } catch (x) { err.textContent = x.message; e.target.disabled = false; e.target.textContent = 'Check now'; }
+  });
+  $('[data-act=auto]', el).addEventListener('change', async (e) => {
+    try { await api('PUT', '/settings', { update_auto_check: e.target.checked }); } catch (x) { err.textContent = x.message; }
   });
 }
 

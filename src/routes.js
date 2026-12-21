@@ -15,6 +15,7 @@ import { probeSettings, probeInstance, forgetProbe } from './probe.js';
 import { alertConfig, listAlerts, clearHistory, saveRules, Channels, publicChannel, testChannel, activeCount } from './alerts.js';
 import { getInsights, forgetInsights } from './insights.js';
 import { readRecords, saveRecords } from './dns-records.js';
+import { updateState, checkForUpdate, updateAvailable } from './updates.js';
 
 const idParam = (v) => {
   const n = Number(v);
@@ -84,6 +85,7 @@ export function buildRouter() {
       setSetting('backup_retention', v);
     }
     if (d.probe_enabled !== undefined) setSetting('probe_enabled', !!d.probe_enabled);
+    if (d.update_auto_check !== undefined) setSetting('update_auto_check', !!d.update_auto_check);
     if (d.probe_interval !== undefined) {
       const v = Number(d.probe_interval);
       if (!Number.isInteger(v) || v < 10 || v > 300) throw new HttpError(400, 'DNS probe interval must be 10-300 seconds');
@@ -95,6 +97,14 @@ export function buildRouter() {
       setSetting('probe_domain', v);
     }
     return { ok: true };
+  });
+
+  // ---------- pi-warmer updates ----------
+  r.on('GET', '/api/update', () => updateState());
+
+  r.on('POST', '/api/update/check', async () => {
+    await checkForUpdate();
+    return updateState();
   });
 
   // ---------- instances ----------
@@ -362,6 +372,7 @@ export function buildRouter() {
     const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     send('snapshot', getSnapshot());
     send('alerts', { active: activeCount() });
+    send('update', { available: updateAvailable() });
     const handlers = {
       alerts: (d) => send('alerts', d),
       snapshot: (d) => send('snapshot', d),
@@ -370,6 +381,7 @@ export function buildRouter() {
       'sync-done': (d) => send('sync-done', d),
       'backup-done': (d) => send('backup-done', d),
       'restore-done': (d) => send('restore-done', d),
+      update: (d) => send('update', d),
     };
     for (const [e, h] of Object.entries(handlers)) bus.on(e, h);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);

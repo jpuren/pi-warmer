@@ -456,3 +456,10 @@ input.num-sm { width: 64px; padding: 4px 6px; font-size: 12px; }
 .gap-s { height: 10px; }
 .pb { padding-bottom: 14px; }
 .m0 { margin: 0; }
+
+/* ---------- pi-warmer updates (Settings) ---------- */
+.commit-list { list-style: none; margin: 8px 0; padding: 0; max-height: 220px; overflow-y: auto; display: grid; gap: 4px; }
+.commit-list code, #updates dd code { font-family: var(--mono); color: #8fd3ff; }
+pre.cmd { font-family: var(--mono); font-size: 12px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin: 6px 0 10px; white-space: pre-wrap; user-select: all; }
+.upd-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+#updates .check { margin-top: 12px; }
